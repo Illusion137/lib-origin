@@ -7,7 +7,9 @@ export async function load_native_raw_to_png(): Promise<RawToPng> {
 	if (raw_to_png_instance) return raw_to_png_instance;
 	switch (get_native_platform()) {
 		case 'WEB':
-			console.error('Web Native RawToPng is NOT implemented');
+			try {
+				raw_to_png_instance = (await import('./raw_to_png.web.ts')).web_raw_to_png;
+			} catch (e) { console.error(e); }
 			break;
 		case 'NODE':
 			try {

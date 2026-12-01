@@ -7,7 +7,9 @@ export async function load_native_mmkv(): Promise<MMKVModule> {
 	if (mmkv_instance) return mmkv_instance;
 	switch (get_native_platform()) {
 		case 'WEB':
-			console.error('Web Native MMKVModule is NOT implemented');
+			try {
+				mmkv_instance = (await import('./mmkv.web.ts')).web_mmkv;
+			} catch (e) { console.error(e); }
 			break;
 		case 'NODE':
 			try {

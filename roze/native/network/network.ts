@@ -7,7 +7,9 @@ export async function load_native_network(): Promise<Network> {
 	if (network_instance) return network_instance;
 	switch (get_native_platform()) {
 		case 'WEB':
-			console.error('Web Native Network is NOT implemented');
+			try {
+				network_instance = (await import('./network.web.ts')).web_network;
+			} catch (e) { console.error(e); }
 			break;
 		case 'NODE':
 			try {

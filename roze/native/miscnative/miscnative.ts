@@ -7,7 +7,9 @@ export async function load_native_miscnative(): Promise<MiscNative> {
 	if (miscnative_instance) return miscnative_instance;
 	switch (get_native_platform()) {
 		case 'WEB':
-			console.error('Web Native MiscNative is NOT implemented');
+			try {
+				miscnative_instance = (await import('./miscnative.web.ts')).web_miscnative;
+			} catch (e) { console.error(e); }
 			break;
 		case 'NODE':
 			try {
