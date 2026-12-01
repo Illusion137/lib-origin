@@ -5,7 +5,8 @@ import { Illusive } from '@illusive/illusive';
 import { Prefs } from '@illusive/prefs';
 import type { Track } from '@illusive/types';
 import { alert_error } from '@illusive/illusi/src/alert';
-import { insert_track_into_player_queue, upcoming_track_count, wait_for_active_track } from '@illusive/track_player_service';
+import { illusive_track_to_track_player_track, insert_track_into_player_queue, upcoming_track_count, wait_for_active_track } from '@illusive/track_player_service';
+import { shareplay_add } from '@illusive/shareplay';
 import { default_playlists } from '@illusive/default_playlists';
 import { GLOBALS } from '@illusive/globals';
 import { SQLPlaylists } from '@illusive/sql/sql_playlists';
@@ -68,6 +69,14 @@ export async function sprinkle_into_queue(tracks: Track[]) {
 		upcoming++;
 	}
 	await alerts().haptic_notification('SUCCESS');
+}
+export async function add_to_shareplay(track: Track) {
+	const result = await shareplay_add([illusive_track_to_track_player_track(track.playback === undefined ? SQLTracks.add_playback_saved_data_to_track(track) : track)]);
+	if (result !== undefined && 'error' in result) {
+		alert_error(result);
+		return;
+	}
+	GLOBALS.global_var.bottom_alert(`Added "${track.title}" to SharePlay`, 'GOOD');
 }
 export async function play_mix(track_data: Track, from: string) {
 	if (is_empty(from)) {

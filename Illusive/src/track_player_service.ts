@@ -1,4 +1,5 @@
-import { is_empty, milliseconds_of, recreate } from '@common/utils/util';
+import { is_empty, recreate } from '@common/utils/util';
+import type { PromiseResult } from '@common/types';
 import { Constants } from '@illusive/constants';
 import { Illusive } from '@illusive/illusive';
 import type { ISOString, Track } from '@illusive/types';
@@ -17,11 +18,12 @@ import { catch_log } from '@common/utils/error_util';
 import { SQLTrackPlays } from './sql/sql_track_plays';
 import { YouTubeDL } from '@origin/youtube/youtube_dl';
 import { reinterpret_cast } from '@common/cast';
-import type { Track as EPTrack, QueuedTrack, SabrStreamingInfo } from 'react-native-everything-player';
+import type { Artwork, Track as EPTrack, QueuedTrack, SabrStreamingInfo, StreamingInfo } from 'react-native-everything-player';
 import { track_store } from './stores/track_store';
 import { Illusi } from '@origin/illusi/illusi';
 import { RequestQueue } from './db/sync/request_queue';
-import EverythingPlayer, { AppKilledPlaybackBehavior, Capability, EQUALIZER_FREQUENCIES, Event, RepeatMode, State } from 'react-native-everything-player';
+import { shareplay_active, shareplay_add, shareplay_guest } from './shareplay';
+import EverythingPlayer, { AppKilledPlaybackBehavior, Capability, EQUALIZER_FREQUENCIES, Event, RepeatMode } from 'react-native-everything-player';
 
 export let trackplayer_has_been_setup = false;
 
@@ -66,14 +68,29 @@ export function track_of_queued(queued: QueuedTrack): Track {
 	};
 }
 
-function queue_tracks(): Track[] {
-	return EverythingPlayer.getQueue().map(track_of_queued);
+export function queue_tracks(): Track[] {
+	try {
+		return EverythingPlayer.getQueue().map(track_of_queued);
+	} catch {
+		return [];
+	}
 }
 
-function queue_track(index: number | undefined): Track | undefined {
+export function active_track_index(): number | undefined {
+	try {
+		return EverythingPlayer.getActiveTrackIndex() ?? undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+export function queue_track(index: number | undefined): Track | undefined {
 	if (index === undefined) return undefined;
-	const queued = EverythingPlayer.getQueue()[index];
-	return queued === undefined ? undefined : track_of_queued(queued);
+	return queue_tracks()[index];
+}
+
+export function active_track(): Track | undefined {
+	return queue_track(active_track_index());
 }
 
 const PRESET_FREQUENCIES = [60, 150, 400, 1000, 2400, 15000];
@@ -93,14 +110,11 @@ export function equalizer_bands(preset: Prefs.EqualizerPreset): number[] {
 }
 
 export async function setup_track_player(): Promise<boolean> {
-	let playing_tracks: Track[] = [];
-	let index = 0;
-	try {
-		playing_tracks = queue_tracks();
-		index = EverythingPlayer.getActiveTrackIndex() ?? 0;
-	} catch (_) { }
-	GLOBALS.global_var.past_playing_tracks = playing_tracks.length === 0 ? GLOBALS.global_var.past_playing_tracks : playing_tracks;
-	GLOBALS.global_var.past_track_index = playing_tracks.length === 0 ? GLOBALS.global_var.past_track_index : index;
+	const playing_tracks = queue_tracks();
+	if (playing_tracks.length > 0) {
+		GLOBALS.global_var.past_playing_tracks = playing_tracks;
+		GLOBALS.global_var.past_track_index = active_track_index() ?? 0;
+	}
 	if (EverythingPlayer.isSetup()) {
 		trackplayer_has_been_setup = true;
 		return true;
@@ -129,7 +143,7 @@ export async function setup_track_player(): Promise<boolean> {
 }
 
 export async function save_past_queue() {
-	const index = EverythingPlayer.getActiveTrackIndex();
+	const index = active_track_index();
 	if (index === undefined) return;
 	await Prefs.save_pref('past_queue', { index, tracks: queue_tracks().map(track => ({ ...track, playback: undefined, downloading_data: undefined })) });
 }
@@ -148,109 +162,103 @@ export async function on_modify_track_player_queue() {
 }
 
 export function upcoming_track_count(): number {
-	const index = EverythingPlayer.getActiveTrackIndex();
-	if (index === null || index === undefined) return 0;
+	const index = active_track_index();
+	if (index === undefined) return 0;
 	return Math.max(EverythingPlayer.getQueue().length - index - 1, 0);
 }
 
 export async function wait_for_active_track(uid: string, timeout_ms = 10_000): Promise<boolean> {
 	const deadline = Date.now() + timeout_ms;
 	while (Date.now() < deadline) {
-		try {
-			if (queue_track(EverythingPlayer.getActiveTrackIndex() ?? undefined)?.uid === uid) return true;
-		} catch (_) { }
+		if (active_track()?.uid === uid) return true;
 		await new Promise(resolve => setTimeout(resolve, 200));
 	}
 	return false;
 }
 
-let queue_generation = 0;
-export function invalidate_queue_inserts() {
-	queue_generation++;
+interface ResolvedPlayback {
+	track: Track;
+	streaming_info: StreamingInfo;
 }
 
-export async function insert_track_into_player_queue(track_data: Track, plus_index: number, add_to_playing_queue = true): Promise<boolean> {
-	if (!GLOBALS.global_var.is_playing) return false;
-	const run_generation = queue_generation;
-	const track_index = EverythingPlayer.getActiveTrackIndex();
-	if (track_index === null || track_index === undefined) return false;
-	const track = recreate(track_data);
-	track.playback = {
-		artwork: track.playback?.artwork ?? 0,
-		added: true,
-		successful: false
-	};
-	const react_native_track = await illusive_track_to_track_player_track(track);
-	if (react_native_track === 'skip') return false;
-	const added = await run_native_queue_mutation(async () => {
-		const active_index = EverythingPlayer.getActiveTrackIndex();
-		if (run_generation !== queue_generation || active_index === null || active_index === undefined) return false;
-		EverythingPlayer.add(react_native_track, Math.min(active_index + plus_index, EverythingPlayer.getQueue().length));
-		return true;
-	});
-	if (!added) return false;
-	track.playback.successful = true;
-	if (add_to_playing_queue) GLOBALS.global_var.playing_queue.push(track.uid);
-	await on_modify_track_player_queue();
-	return true;
-}
-
-let delete_track_chain: Promise<void> = Promise.resolve();
-
-export async function delete_track_from_player_queue(track_data: Track, current_track_index: number): Promise<void> {
-	const run = delete_track_chain.then(async () => delete_track_from_player_queue_impl(track_data, current_track_index));
-	delete_track_chain = run.catch(catch_log);
-	return run;
-}
-
-async function delete_track_from_player_queue_impl(track_data: Track | undefined, current_track_index: number) {
-	if (track_data === undefined) return;
-	await run_native_queue_mutation(async () => {
-		const native_index = EverythingPlayer.getQueue().findIndex((queued, i) => i >= current_track_index && queued.id === track_data.uid);
-		if (native_index !== -1) EverythingPlayer.remove(native_index);
-	});
-	await on_modify_track_player_queue();
-}
-
-export async function illusive_track_to_track_player_track(track: Track): Promise<EPTrack | 'skip'> {
-	if (track === undefined) return 'skip';
+async function resolve_playback(track: Track): PromiseResult<ResolvedPlayback> {
 	const url_data = await Illusive.get_download_url(SQLfs.document_directory(''), track);
 	if ('error' in url_data) {
-		GLOBALS.global_var.bottom_alert(YouTubeDL.is_age_restricted_error(url_data) ? `"${track.title}" is age restricted on YouTube, sign in to YouTube to play it` : 'Failed to convert track to Illusive track', 'WARN', url_data);
+		GLOBALS.global_var.bottom_alert(YouTubeDL.is_age_restricted_error(url_data) ? `"${track.title}" is age restricted on YouTube, sign in to YouTube to play it` : `Failed to play "${track.title}"`, 'WARN', url_data);
 		if (YouTubeDL.is_unavailable_error(url_data)) await SQLBackpack.report_unavailable(track);
-		return 'skip';
+		return url_data;
 	}
-	if ('duration' in url_data && url_data.duration && !isNaN(url_data.duration) && is_empty(track.duration)) {
-		track.duration = url_data.duration;
-	}
-	const nt_response = await handle_new_track_data(track, url_data);
-	if (!('error' in nt_response)) track = nt_response;
-	const artwork = resolved_artwork(track.playback!.artwork);
-	const artwork_payload = typeof artwork === 'number' ? artwork : artwork.uri;
+	const handled = await handle_new_track_data(track, url_data);
+	if (!('error' in handled)) Object.assign(track, handled);
+	return {
+		track,
+		streaming_info: url_data.sabr_params ? reinterpret_cast<SabrStreamingInfo>(url_data.sabr_params) : url_data.url
+	};
+}
+
+function artwork_of(track: Track): Artwork {
+	const artwork = resolved_artwork(track.playback?.artwork);
+	return typeof artwork === 'number' ? artwork : artwork.uri;
+}
+
+export function illusive_track_to_track_player_track(track: Track): EPTrack {
+	let resolution: PromiseResult<ResolvedPlayback> | undefined;
+	const resolve = () => resolution ??= resolve_playback(track);
 	return {
 		id: track.uid,
 		title: track.title,
 		artist: artist_string(track),
 		album: track.album?.name,
-		duration: Math.max(Number.isFinite(track.duration) ? track.duration : 0, url_data.duration ?? 0),
-		artwork: artwork_payload,
+		duration: has_duration(track.duration) ? track.duration : undefined,
+		artwork: artwork_of(track),
 		startTime: track.meta?.begdur,
 		endTime: track.meta?.enddur,
 		userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36',
 		contentType: 'audio/mp4',
 		headers: {},
 		otherData: track,
-		streamingInfo: url_data.sabr_params
-			? reinterpret_cast<SabrStreamingInfo>(url_data.sabr_params)
-			: url_data.url
+		streamingInfo: async () => {
+			const resolved = await resolve();
+			if ('error' in resolved) throw resolved.error;
+			return resolved.streaming_info;
+		},
+		upgradeArtwork: async () => {
+			const resolved = await resolve();
+			return artwork_of('error' in resolved ? track : resolved.track);
+		}
 	};
 }
 
-let native_queue_mutation_chain: Promise<void> = Promise.resolve();
-async function run_native_queue_mutation<T>(op: () => Promise<T>): Promise<T> {
-	const run = native_queue_mutation_chain.then(op);
-	native_queue_mutation_chain = run.then(() => undefined, () => undefined);
-	return run;
+export function new_queue(tracks: Track[], start_index = 0) {
+	GLOBALS.global_var.playing_queue = [];
+	EverythingPlayer.newQueue(tracks.map(illusive_track_to_track_player_track), start_index);
+	on_modify_track_player_queue().catch(catch_log);
+}
+
+export async function insert_track_into_player_queue(track_data: Track, plus_index: number, add_to_playing_queue = true): Promise<boolean> {
+	const index = active_track_index();
+	const track = recreate(track_data);
+	track.playback = { artwork: track.playback?.artwork ?? 0, added: true, successful: true };
+	if (shareplay_active()) {
+		const added = await shareplay_add([illusive_track_to_track_player_track(track)], index === undefined ? undefined : index + plus_index);
+		if (added !== undefined && 'error' in added) GLOBALS.global_var.bottom_alert('Failed to add to SharePlay queue', 'WARN', added);
+		return added === undefined || !('error' in added);
+	}
+	if (!GLOBALS.global_var.is_playing || index === undefined) return false;
+	EverythingPlayer.add(illusive_track_to_track_player_track(track), Math.min(index + plus_index, EverythingPlayer.getQueue().length));
+	if (add_to_playing_queue) GLOBALS.global_var.playing_queue.push(track.uid);
+	await on_modify_track_player_queue();
+	return true;
+}
+
+export async function delete_track_from_player_queue(track: Track, current_track_index: number) {
+	if (shareplay_active()) {
+		GLOBALS.global_var.bottom_alert('Tracks can\'t be removed during SharePlay', 'WARN');
+		return;
+	}
+	const index = EverythingPlayer.getQueue().findIndex((queued, i) => i >= current_track_index && queued.id === track.uid);
+	if (index !== -1) EverythingPlayer.remove(index);
+	await on_modify_track_player_queue();
 }
 
 let updated_metadata_mutex = false;
@@ -277,7 +285,6 @@ export function get_metadata_update_threshold(playing_track: Track) {
 export function is_in_metadata_update_threshold(playing_track: Track, position: number) {
 	return position_fraction(playing_track, position) >= get_metadata_update_threshold(playing_track);
 }
-
 export function get_reset_mutex_threshold(playing_track: Track) {
 	return get_x_threshold(playing_track, Constants.reset_track_mutex_threshold);
 }
@@ -286,17 +293,12 @@ export function is_in_reset_mutex_threshold(playing_track: Track, position: numb
 }
 
 export async function track_player_previous() {
+	if (shareplay_guest()) return;
 	try {
-		const progress = EverythingPlayer.getProgress();
-		const track_index = EverythingPlayer.getActiveTrackIndex();
-		const illusi_track = queue_track(track_index ?? undefined);
-		if (track_index === undefined || track_index === null || track_index === 0) {
-			EverythingPlayer.seekTo(illusi_track?.meta?.begdur ?? 0);
-			updated_metadata_mutex = false;
-			return;
-		}
-		if (illusi_track !== undefined && is_in_restart_threshold(illusi_track, progress.position)) {
-			EverythingPlayer.seekTo(illusi_track.meta?.begdur ?? 0);
+		const index = active_track_index();
+		const track = queue_track(index);
+		if (!index || (track !== undefined && is_in_restart_threshold(track, EverythingPlayer.getProgress().position))) {
+			EverythingPlayer.seekTo(track?.meta?.begdur ?? 0);
 			updated_metadata_mutex = false;
 			return;
 		}
@@ -304,82 +306,53 @@ export async function track_player_previous() {
 	} catch (error) { alert_trackplayer_error({ error: error as Error }); }
 }
 
-let skip_chain: Promise<void> = Promise.resolve();
-
-export async function track_player_next(): Promise<void> {
-	const run = skip_chain.then(async () => {
-		try {
-			await EverythingPlayer.skipToNext();
-		} catch (error) { alert_trackplayer_error({ error: error as Error }); }
-	});
-	skip_chain = run.catch(() => { });
-	return run;
+export async function track_player_next() {
+	if (shareplay_guest()) return;
+	try {
+		await EverythingPlayer.skipToNext();
+	} catch (error) { alert_trackplayer_error({ error: error as Error }); }
 }
 
-let handling_playback_error = false;
-let playback_error_uid: string | undefined;
-let playback_error_count = 0;
-
-async function replace_native_track(index: number, react_native_track: EPTrack) {
-	await run_native_queue_mutation(async () => {
-		EverythingPlayer.remove(index);
-		EverythingPlayer.add(react_native_track, index);
-		await EverythingPlayer.skip(index);
-	});
-}
-
-const PLAYBACK_RECOVERY_TIMEOUT_MS = milliseconds_of({ seconds: 8 });
-const PLAYBACK_RECOVERY_POLL_MS = milliseconds_of({ milliseconds: 500 });
-
-async function wait_for_playback_recovery(): Promise<boolean> {
-	const deadline = Date.now() + PLAYBACK_RECOVERY_TIMEOUT_MS;
-	await new Promise(resolve => setTimeout(resolve, PLAYBACK_RECOVERY_POLL_MS));
-	while (Date.now() < deadline) {
-		const { state } = EverythingPlayer.getPlaybackState();
-		if (state === State.Error || state === State.None || state === State.Stopped) return false;
-		if (state === State.Playing || state === State.Ready || state === State.Paused
-			|| state === State.Buffering || state === State.Ended) {
-			playback_error_count = 0;
-			return true;
-		}
-		await new Promise(resolve => setTimeout(resolve, PLAYBACK_RECOVERY_POLL_MS));
-	}
-	return false;
-}
+let failed_uid: string | undefined;
+let failed_count = 0;
 
 export async function track_player_on_error(data: { error: string }) {
-	const error_msg = `TP: ${data.error}`;
-	GLOBALS.global_var.bottom_alert(error_msg, 'WARN');
-	if (handling_playback_error) return;
-	handling_playback_error = true;
-	try {
-		const index = EverythingPlayer.getActiveTrackIndex();
-		if (index === null || index === undefined) return;
-		const illusi_track = queue_track(index);
-		if (illusi_track === undefined) return;
-
-		if (playback_error_uid !== illusi_track.uid) {
-			playback_error_uid = illusi_track.uid;
-			playback_error_count = 0;
-		}
-		playback_error_count++;
-
-		if (playback_error_count <= Constants.trackplayer_max_retries) {
-			try {
-				EverythingPlayer.retry();
-				if (await wait_for_playback_recovery()) return;
-			} catch (_) { }
-			const react_native_track = await illusive_track_to_track_player_track(illusi_track)
-				.catch((error: Error) => { catch_log(error); return 'skip' as const; });
-			if (react_native_track !== 'skip') {
-				await replace_native_track(index, react_native_track);
-				if (await wait_for_playback_recovery()) return;
-			}
-		}
-		await delete_track_from_player_queue(illusi_track, index);
-	} finally {
-		handling_playback_error = false;
+	GLOBALS.global_var.bottom_alert(`TP: ${data.error}`, 'WARN');
+	if (shareplay_active()) return;
+	const index = active_track_index();
+	const track = queue_track(index);
+	if (index === undefined || track === undefined) return;
+	failed_count = failed_uid === track.uid ? failed_count + 1 : 1;
+	failed_uid = track.uid;
+	if (failed_count === 1) {
+		EverythingPlayer.retry();
+		return;
 	}
+	EverythingPlayer.remove(index);
+	if (failed_count <= Constants.trackplayer_max_retries) {
+		EverythingPlayer.add(illusive_track_to_track_player_track(track), index);
+		await EverythingPlayer.skip(index);
+	}
+	await on_modify_track_player_queue();
+}
+
+async function count_track_play(uid: string) {
+	const track = await SQLTracks.track_from_uid(uid) as Track | undefined;
+	if (track?.meta === undefined) {
+		updated_metadata_mutex = false;
+		return;
+	}
+	track.meta.plays = (track.meta.plays ?? 0) + 1;
+	track.meta.last_played_date = new Date().toISOString() as ISOString;
+	await SQLTracks.update_track_meta_data(track.uid, track.meta);
+	await SQLTrackPlays.insert_track_play(track.uid);
+}
+
+function host_control(control: () => unknown) {
+	return async () => {
+		if (shareplay_guest()) return;
+		await control();
+	};
 }
 
 export async function playback_service() {
@@ -387,44 +360,35 @@ export async function playback_service() {
 	EverythingPlayer.addEventListener(Event.PlaybackError, async (data) => {
 		await track_player_on_error(reinterpret_cast<{ error: string }>(data)).catch(catch_log);
 	});
+	EverythingPlayer.addEventListener(Event.PlaybackTrackResolveFailed, async () => {
+		await on_modify_track_player_queue().catch(catch_log);
+	});
 	EverythingPlayer.addEventListener(Event.PlaybackActiveTrackChanged, async (data) => {
+		updated_metadata_mutex = false;
+		const track = queue_track(data.index);
+		if (track === undefined) return;
+		GLOBALS.global_var.playing_queue = [];
 		try {
-			if (data.index === undefined) return;
-			const illusi_track = queue_track(data.index);
-			updated_metadata_mutex = false;
-			if (illusi_track === undefined) return;
-			GLOBALS.global_var.playing_queue = [];
-
-			await SQLRecentlyPlayed.insert_recently_played_track(illusi_track);
+			await SQLRecentlyPlayed.insert_recently_played_track(track);
 			await sample();
 			await save_past_queue();
 		} catch (error) { alert_trackplayer_error({ error: error as Error }); }
 	});
 	EverythingPlayer.addEventListener(Event.PlaybackProgressUpdated, async (data) => {
-		try {
-			const illusi_track = queue_track(data.track);
-			if (illusi_track === undefined) return;
-
-			if (is_in_reset_mutex_threshold(illusi_track, data.position)) {
-				updated_metadata_mutex = false;
-			} else if (is_in_metadata_update_threshold(illusi_track, data.position) && !updated_metadata_mutex) {
-				updated_metadata_mutex = true;
-				const current_track = await SQLTracks.track_from_uid(illusi_track.uid) as Track | undefined;
-				if (current_track?.meta === undefined) {
-					updated_metadata_mutex = false;
-					return;
-				}
-				if (is_empty(current_track.meta.plays)) current_track.meta.plays = 0;
-				current_track.meta.last_played_date = (new Date().toISOString() as ISOString);
-				current_track.meta.plays++;
-				await SQLTracks.update_track_meta_data(current_track.uid, current_track.meta);
-				await SQLTrackPlays.insert_track_play(current_track.uid);
-			}
-		} catch (error) { updated_metadata_mutex = false; catch_log(error as Error); }
+		const track = queue_track(data.track);
+		if (track === undefined) return;
+		if (is_in_reset_mutex_threshold(track, data.position)) {
+			updated_metadata_mutex = false;
+		} else if (!updated_metadata_mutex && is_in_metadata_update_threshold(track, data.position)) {
+			updated_metadata_mutex = true;
+			await count_track_play(track.uid).catch((error: unknown) => { updated_metadata_mutex = false; catch_log(error); });
+		}
 	});
-	EverythingPlayer.addEventListener(Event.RemotePrevious, async () => { await track_player_previous(); });
-	EverythingPlayer.addEventListener(Event.RemoteNext, async () => { await track_player_next(); });
-	EverythingPlayer.addEventListener(Event.RemotePause, async () => { EverythingPlayer.pause(); });
-	EverythingPlayer.addEventListener(Event.RemotePlay, async () => { EverythingPlayer.play(); });
-	EverythingPlayer.addEventListener(Event.RemoteSeek, async (data) => { EverythingPlayer.seekTo(data.position); });
+	EverythingPlayer.addEventListener(Event.RemotePrevious, track_player_previous);
+	EverythingPlayer.addEventListener(Event.RemoteNext, track_player_next);
+	EverythingPlayer.addEventListener(Event.RemotePause, host_control(() => EverythingPlayer.pause()));
+	EverythingPlayer.addEventListener(Event.RemotePlay, host_control(() => EverythingPlayer.play()));
+	EverythingPlayer.addEventListener(Event.RemoteSeek, async (data) => {
+		if (!shareplay_guest()) EverythingPlayer.seekTo(data.position);
+	});
 }
