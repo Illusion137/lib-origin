@@ -7,7 +7,9 @@ export async function load_native_botguard(): Promise<BotGuardSolver> {
 	if (botguard_solver_instance) return botguard_solver_instance;
 	switch (get_native_platform()) {
 		case 'WEB':
-			console.error('Web Native BotGuard is NOT implemented');
+			try {
+				botguard_solver_instance = (await import('./botguard_solver.web.ts')).web_botguard_solver;
+			} catch (e) { console.error(e); }
 			break;
 		case 'NODE':
 			try {
