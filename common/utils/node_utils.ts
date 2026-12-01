@@ -12,7 +12,8 @@ export const cookie_jar_env_urls = {
 	BANDLAB_COOKIE_JAR: '.bandlab.com',
 	JNOVEL_COOKIE_JAR: '.j-novel.club',
 	INSTAGRAM_COOKIE_JAR: '.instagram.com',
-	GOOGLE_TRANSLATE_COOKIE_JAR: '.google.com'
+	GOOGLE_TRANSLATE_COOKIE_JAR: '.google.com',
+	CANVAS_COOKIES: 'canvas.nau.edu'
 } as const;
 
 export async function modify_env(key: string, value: string) {
