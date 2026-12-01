@@ -7,7 +7,9 @@ export async function load_native_sqlite(): Promise<SQLiteModule> {
 	if (sqlite_instance) return sqlite_instance;
 	switch (get_native_platform()) {
 		case 'WEB':
-			console.error('Web Native SQLiteModule is NOT implemented');
+			try {
+				sqlite_instance = await (await import('./sqlite.web.ts')).create_web_sqlite();
+			} catch (e) { console.error(e); }
 			break;
 		case 'NODE':
 			try {

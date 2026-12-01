@@ -29,3 +29,4 @@ nodejs-assets/*.sh
 .DS_Store
 SillyTest
 dist/
+_metadata
