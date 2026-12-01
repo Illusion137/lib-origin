@@ -28,3 +28,4 @@ dist-roze-native
 nodejs-assets/*.sh
 .DS_Store
 SillyTest
+dist/
