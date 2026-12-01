@@ -7,7 +7,9 @@ export async function load_native_docx_converter(): Promise<DocxConverter> {
 	if (docx_converter_instance) return docx_converter_instance;
 	switch (get_native_platform()) {
 		case 'WEB':
-			console.error('Web Native DocxConverter is NOT implemented');
+			try {
+				docx_converter_instance = (await import('./docx_converter.mobile.ts')).mobile_docx_converter;
+			} catch (e) { console.error(e); }
 			break;
 		case 'NODE':
 			try {

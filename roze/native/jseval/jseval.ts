@@ -8,8 +8,6 @@ export async function load_native_jseval(): Promise<JSEval> {
 	if (jseval_instance) return jseval_instance;
 	switch (get_native_platform()) {
 		case 'WEB':
-			console.error('Web Native JSEval is NOT implemented');
-			break;
 		case 'NODE':
 			try {
 				// eslint-disable-next-line @typescript-eslint/no-implied-eval

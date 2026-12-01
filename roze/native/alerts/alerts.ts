@@ -7,7 +7,9 @@ export async function load_native_alerts(): Promise<Alerts> {
 	if (alerts_instance) return alerts_instance;
 	switch (get_native_platform()) {
 		case 'WEB':
-			console.error('Web Native Alerts is NOT implemented');
+			try {
+				alerts_instance = (await import('./alerts.web.ts')).web_alerts;
+			} catch (e) { console.error(e); }
 			break;
 		case 'NODE':
 			try {

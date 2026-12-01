@@ -7,7 +7,9 @@ export async function load_native_image_size(): Promise<ImageSize> {
 	if (image_size_instance) return image_size_instance;
 	switch (get_native_platform()) {
 		case 'WEB':
-			console.error('Web Native ImageSize is NOT implemented');
+			try {
+				image_size_instance = (await import('./image_size.mobile.ts')).mobile_image_size_module;
+			} catch (e) { console.error(e); }
 			break;
 		case 'NODE':
 			try {
