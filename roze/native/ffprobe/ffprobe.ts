@@ -1,30 +1,17 @@
 import type { FFPROBE } from '@native/ffprobe/ffprobe.base';
-import { get_native_platform } from '@native/native_mode';
+import { define_native_module } from '@native/native_module';
 
-let ffprobe_instance: FFPROBE;
+const ffprobe_module = define_native_module<FFPROBE>('ffprobe/FFPROBE', {
+	WEB: null,
+	NODE: async () => (await import('./ffprobe.node.ts')).node_ffprobe,
+	REACT_NATIVE: async () => (await import('./ffprobe.mobile.ts')).mobile_ffprobe,
+	ELECTRON_RENDERER: async () => await (await import('../electron/electron_renderer.ts')).load_electron_native<FFPROBE>('ffprobe')
+});
 
 export async function load_native_ffprobe(): Promise<FFPROBE> {
-	if (ffprobe_instance) return ffprobe_instance;
-	switch (get_native_platform()) {
-		case 'WEB':
-			console.error('Web Native FFPROBE is NOT implemented');
-			break;
-		case 'NODE':
-			try {
-				ffprobe_instance = (await import('./ffprobe.node.ts')).node_ffprobe;
-			} catch (e) { console.error(e); }
-			break;
-		case 'REACT_NATIVE':
-			try {
-				ffprobe_instance = (await import('./ffprobe.mobile.ts')).mobile_ffprobe;
-			} catch (e) { console.error(e); }
-			break;
-	}
-	return ffprobe_instance;
+	return await ffprobe_module.load();
 }
 
 export function ffprobe(): FFPROBE {
-	if (ffprobe_instance) return ffprobe_instance;
-	console.error(new Error('Native Module [ffprobe/FFPROBE] is NOT loaded'));
-	return ffprobe_instance;
+	return ffprobe_module.get();
 }

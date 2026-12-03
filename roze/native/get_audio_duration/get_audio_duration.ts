@@ -1,30 +1,17 @@
 import type { GetAudioDuration } from '@native/get_audio_duration/get_audio_duration.base';
-import { get_native_platform } from '@native/native_mode';
+import { define_native_module } from '@native/native_module';
 
-let get_audio_duration_instance: GetAudioDuration;
+const get_audio_duration_module = define_native_module<GetAudioDuration>('get_audio_duration/GetAudioDuration', {
+	WEB: null,
+	NODE: async () => (await import('./get_audio_duration.node.ts')).node_get_audio_duration,
+	REACT_NATIVE: async () => (await import('./get_audio_duration.mobile.ts')).mobile_get_audio_duration,
+	ELECTRON_RENDERER: async () => await (await import('../electron/electron_renderer.ts')).load_electron_native<GetAudioDuration>('get_audio_duration')
+});
 
 export async function load_native_get_audio_duration(): Promise<GetAudioDuration> {
-	if (get_audio_duration_instance) return get_audio_duration_instance;
-	switch (get_native_platform()) {
-		case 'WEB':
-			console.error('Web Native get_audio_duration is NOT implemented');
-			break;
-		case 'NODE':
-			try {
-				get_audio_duration_instance = (await import('./get_audio_duration.node.ts')).node_get_audio_duration;
-			} catch (e) { console.error(e); }
-			break;
-		case 'REACT_NATIVE':
-			try {
-				get_audio_duration_instance = (await import('./get_audio_duration.mobile.ts')).mobile_get_audio_duration;
-			} catch (e) { console.error(e); }
-			break;
-	}
-	return get_audio_duration_instance;
+	return await get_audio_duration_module.load();
 }
 
 export function get_audio_duration(): GetAudioDuration {
-	if (get_audio_duration_instance) return get_audio_duration_instance;
-	console.error(new Error('Native Module [get_audio_duration/GetAudioDuration] is NOT loaded'));
-	return get_audio_duration_instance;
+	return get_audio_duration_module.get();
 }

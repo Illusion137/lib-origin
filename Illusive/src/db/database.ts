@@ -48,7 +48,8 @@ export function database_location() {
 	const sqlite_location_map: Record<NativePlatform, string> = {
 		NODE: sqlite_location_desktop,
 		REACT_NATIVE: sqlite_location_mobile,
-		WEB: sqlite_location_desktop
+		WEB: sqlite_location_desktop,
+		ELECTRON_RENDERER: sqlite_location_desktop
 	};
 	return sqlite_location_map[get_native_platform()];
 }
