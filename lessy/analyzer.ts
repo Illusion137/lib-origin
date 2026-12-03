@@ -1,7 +1,8 @@
 import type { PromiseResult, ResponseSuccess } from "@common/types";
-import { distance_m, METERS_PER_MILE } from "@common/utils/geo_util";
+import { distance_m, METERS_PER_MILE, type LatLon } from "@common/utils/geo_util";
 import { Lessy } from "./lessy";
 import { RoutePath } from "./route_path";
+import { Timetable } from "./timetable";
 
 export namespace Analyzer {
     export const STOP_RADIUS_M = 40;
@@ -41,7 +42,11 @@ export namespace Analyzer {
     // An early bus waits at a timepoint for its scheduled departure; further early than this and it's more likely
     // the previous trip running late.
     export const MAX_TIMEPOINT_HOLD_MINUTES = 5;
-    // Mountain Line pulls away from a stop slowly, speeds up, and slows again for lights and turns. Each
+    // Whether a bus at a timepoint holds depends on whether it's early for its own trip, which the feed doesn't say.
+    // So timepoints learn dwell histograms per whole minute between arriving and the next scheduled departure (any
+    // trip's): an on-time bus waits it out, a late one arriving just before the next trip's slot doesn't.
+    export const HOLD_GAP_MAX_MINUTES = 10;
+    // Buses pull away from a stop slowly, speed up, and slow again for lights and turns. Each
     // PROFILE_BIN_M of its route learns how slow it usually is there, which shapes where a bus is within a leg
     // (the leg's travel time still comes from segment_speeds). PROFILE_PRIOR_M of average speed smooths thin bins.
     export const PROFILE_BIN_M = 40;
@@ -50,12 +55,37 @@ export namespace Analyzer {
     // that depend on the stop, so a bus's load is carried stop by stop as load × (1 - share off) + riders on.
     export const DEFAULT_ALIGHT_SHARE = 0.1;
     export const BUSGENIUS_TERMINAL_STOP_IDS = ['1525'];
-    export const TERMINAL_PRIOR = 0.3;
     export const PRIOR_WEIGHT = 3;
+    // Logging off: a bus that stops reporting for LOGOFF_MIN_GONE_MINUTES within LOGOFF_WINDOW_MINUTES of leaving a
+    // stop ended its shift (or went on break) there; shorter gaps are GPS dropouts. Each stop visit is a chance to log
+    // off, learned per stop, time on duty and hour of day. BusGenius drivers break at San Francisco every 2-3 hours;
+    // Mountain Line buses finish a lap at the Downtown Connection Center and drive off-route to the yard.
+    export const LOGOFF_MIN_GONE_MINUTES = 5;
+    export const LOGOFF_WINDOW_MINUTES = 20;
+    export const TERMINAL_LOGOFF_PRIOR = 0.1;
+    export const STOP_LOGOFF_PRIOR = 0.005;
+    export const LOGOFF_PRIOR_WEIGHT = 5;
+    export const ON_DUTY_BIN_HOURS = [1, 1.5, 2, 2.5, 3, 4, 6, 8, 10];
+    // Each bus also runs a block that ends at much the same time every day (BusGenius 86 breaks at about 9:45, 12:45
+    // and 16:50), so its own logoffs on other days count, weighted by how close in time of day they were.
+    export const BUS_LOGOFF_SLOT_MINUTES = 5;
+    export const BUS_LOGOFF_SIGMA_MINUTES = 8;
+    // A bus is drawn until it has more likely than not logged off.
     export const DISAPPEAR_THRESHOLD = 0.5;
+    // A bus already past its usual drive to the yard is about to drop off.
+    export const MIN_GARAGE_REMAINING_MINUTES = 1;
     export const MAX_LAPS = 2;
     export const ARRIVAL_HORIZON_MINUTES = 2 * NEAR_TERM_MINUTES;
     export const STALE_REPORT_MINUTES = 2;
+    // Slow zones: stretches of PROFILE_BIN_M bins where buses usually run under SLOW_ZONE_RATIO of the route's typical
+    // speed (lights, turns, crossings, the crawl into and out of a stop), costing at least MIN_SLOW_ZONE_DELAY_S.
+    export const SLOW_ZONE_RATIO = 0.6;
+    export const MIN_SLOW_ZONE_DELAY_S = 6;
+    export const MIN_PROFILE_MINUTES = 3;
+    // Timeline tracks are sampled this often and thinned to the keyframes a client needs to redraw them within
+    // TRACK_TOLERANCE_M by interpolating linearly.
+    export const TRACK_STEP_S = 5;
+    export const TRACK_TOLERANCE_M = 2;
 
     const MINUTE_MS = 60_000;
     const DAY_MS = 86_400_000;
@@ -80,6 +110,38 @@ export namespace Analyzer {
         async range(from: Date, to: Date): PromiseResult<Snapshot[]> {
             return this.snapshots.filter(snapshot => snapshot.timestamp >= from && snapshot.timestamp <= to);
         }
+    };
+
+    export interface SlowZone {
+        source: Lessy.Source;
+        route_id: string;
+        from_m: number;
+        to_m: number;
+        speed_mph: number; // usual speed through the zone
+        typical_mph: number; // the route's usual speed elsewhere
+        delay_s: number; // time lost vs the typical speed, per pass
+        stop_key?: string; // a stop in or next to the zone, which explains at least some of it
+    };
+
+    export interface TrackEvent {
+        stop_key: string;
+        arrive_s: number;
+        depart_s: number;
+        logoff_probability: number; // of logging off here, if it gets here
+        gone_probability: number; // of having logged off here or earlier
+    };
+
+    // [offset_s, metres along route_id's route (counting on past its end on a loop) or null off it, lat, lon, heading_deg, passengers]
+    export type TrackPoint = [number, number | null, number, number, number, number];
+
+    export interface Track {
+        id: string;
+        source: Lessy.Source;
+        route_id?: string;
+        capacity: number;
+        points: TrackPoint[]; // keyframes: interpolate linearly between them
+        events: TrackEvent[]; // stops it's predicted to reach within the horizon
+        gone_s?: number; // when it drops off the feed (logged off)
     };
 
     export interface Arrival {
@@ -119,10 +181,12 @@ export namespace Analyzer {
         segment_speeds: Samples; // metres (sum) over minutes (count) on the leg into a stop, dwell excluded
         motion: Map<string, Motion>; // bus key -> what its latest reports showed
         dwell_histograms: Map<string, number[]>; // stop key -> count of stopped dwells per DWELL_BIN_S bin
+        hold_histograms: Map<string, number[]>; // timepoint stop key|g<minutes to next departure> -> dwells (0 if it passed)
         last_departure: Map<string, number>; // stop key -> when a bus last left or passed it
+        logoffs: Samples; // per stop visit: 1 logged off after it, 0 carried on
+        garages: Map<Lessy.Source, Garage>; // where buses that leave the route to log off end up
         pace: Record<Lessy.Source, number>; // > 1: buses are running slower than usual right now
         profile: Samples; // route key#bin -> metres (sum) over minutes (count) through that bin, dwell excluded
-        disappearances: Samples;
         terminal_priors: Set<string>;
         speed_mph: Record<Lessy.Source, number>;
         layouts: Map<string, Layout>;
@@ -141,7 +205,9 @@ export namespace Analyzer {
         travelled_m: number;
         arrive_min: number;
         depart_min: number;
-        disappears: boolean;
+        logoff_probability: number; // of logging off here, if it gets here
+        gone_probability: number; // of having logged off here or earlier
+        disappears: boolean; // more likely than not gone after this stop
         current: boolean;
         meters_per_min: number; // on the leg into this stop
     };
@@ -156,10 +222,19 @@ export namespace Analyzer {
     export interface Motion {
         stationary: boolean;
         stopped_since?: number; // when it stopped at the stop it's sitting at now
+        on_since: number; // when it came on duty
+        left_route_at?: number; // left its route after serving it (heading to the yard)
+    };
+
+    export interface Garage {
+        lat: number;
+        lon: number;
+        minutes: number; // usual drive from leaving the route to logging off
     };
 
     interface Visit {
         stop_key: string;
+        arrived: number;
         count_before: number;
         load: number; // load_bin on arrival
         stopped_from?: number;
@@ -177,6 +252,11 @@ export namespace Analyzer {
         stop_key?: string;
         stationary: boolean;
         visit?: Visit;
+        bus_key: string;
+        on_since: number;
+        served: boolean; // has been on its route this shift
+        left_route_at?: number;
+        decision?: { stop_key: string; time: number }; // the last stop it could have logged off after
     };
 
     function slot_of(date: Date) {
@@ -284,18 +364,70 @@ export namespace Analyzer {
     }
 
     // Calls visit(bin, metres in that bin) for the stretch of route starting at from_m.
+    // The cursor snaps to each bin's end rather than adding lengths: a few ulps short of an edge, position += length
+    // can round back to the same value and never get past it.
     function each_bin(route: Lessy.Route, from_m: number, meters: number, visit: (bin: number, length: number) => void) {
-        let position = from_m, remaining = meters;
+        if (!Number.isFinite(from_m) || !Number.isFinite(meters)) return;
+        let at = route.loop ? ((from_m % route.length_m) + route.length_m) % route.length_m : from_m;
+        let remaining = meters;
         while (remaining > 1e-6) {
-            const at = route.loop ? ((position % route.length_m) + route.length_m) % route.length_m : position;
-            if (at >= route.length_m) return;
+            if (at >= route.length_m) {
+                if (!route.loop) return;
+                at = 0;
+            }
             const bin = Math.floor(at / PROFILE_BIN_M);
-            const length = Math.min(remaining, Math.min((bin + 1) * PROFILE_BIN_M, route.length_m) - at);
-            if (length <= 0) return;
-            visit(bin, length);
-            position += length;
-            remaining -= length;
+            const end = Math.min((bin + 1) * PROFILE_BIN_M, route.length_m);
+            if (remaining < end - at) {
+                visit(bin, remaining);
+                return;
+            }
+            visit(bin, end - at);
+            remaining -= end - at;
+            at = end;
         }
+    }
+
+    function on_duty_bin(minutes: number) {
+        return ON_DUTY_BIN_HOURS.filter(hours => minutes >= hours * 60).length;
+    }
+
+    function logoff_keys(stop_key: string, date: Date, on_duty_minutes: number) {
+        const { weekday, minutes } = Lessy.arizona_time(date);
+        const day_type = weekday === 0 || weekday === 6 ? 'weekend' : 'weekday';
+        return { stop: stop_key, duty: `${stop_key}|a${on_duty_bin(on_duty_minutes)}`, hour: `${stop_key}|${day_type}|h${Math.floor(minutes / 60)}` };
+    }
+
+    function bus_logoff_key(bus_key: string, stop_key: string, date: Date, slot_offset = 0) {
+        const { weekday, minutes } = Lessy.arizona_time(date);
+        const slots = 24 * 60 / BUS_LOGOFF_SLOT_MINUTES;
+        const slot = (Math.floor(minutes / BUS_LOGOFF_SLOT_MINUTES) + slot_offset + slots) % slots;
+        return `${bus_key}|${stop_key}|${weekday === 0 || weekday === 6 ? 'weekend' : 'weekday'}|s${slot}`;
+    }
+
+    // This bus's visits to the stop at about this time of day on other days, Gaussian-weighted by how far apart.
+    function bus_logoff_sample(model: Model, bus_key: string, stop_key: string, date: Date): Sample {
+        let sum = 0, count = 0;
+        const reach = Math.ceil(2 * BUS_LOGOFF_SIGMA_MINUTES / BUS_LOGOFF_SLOT_MINUTES);
+        for (let offset = -reach; offset <= reach; offset++) {
+            const sample = model.logoffs.get(bus_logoff_key(bus_key, stop_key, date, offset));
+            if (sample === undefined) continue;
+            const weight = Math.exp(-0.5 * (offset * BUS_LOGOFF_SLOT_MINUTES / BUS_LOGOFF_SIGMA_MINUTES) ** 2);
+            sum += sample.sum * weight;
+            count += sample.count * weight;
+        }
+        return { sum, count };
+    }
+
+    // Minutes from `at` to the next scheduled departure from a timepoint; undefined if stop_key isn't one.
+    function schedule_gap(timepoints: Record<string, number[]> | undefined, stop_key: string, at: number) {
+        const times = timepoints?.[stop_key];
+        if (times === undefined || times.length === 0) return undefined;
+        const next = times.find(time => time >= at);
+        return next !== undefined ? (next - at) / MINUTE_MS : HOLD_GAP_MAX_MINUTES;
+    }
+
+    function hold_key(stop_key: string, gap_minutes: number) {
+        return `${stop_key}|g${Math.min(HOLD_GAP_MAX_MINUTES, Math.floor(gap_minutes))}`;
     }
 
     function segment_key(route: Lessy.Route, stop_key: string) {
@@ -319,10 +451,13 @@ export namespace Analyzer {
         private readonly headways: Samples = new Map();
         private readonly dwells: Samples = new Map();
         private readonly dwell_histograms = new Map<string, number[]>();
+        private readonly hold_histograms = new Map<string, number[]>();
         private readonly stop_rates: Samples = new Map();
         private readonly segment_speeds: Samples = new Map();
         private readonly profile: Samples = new Map();
-        private readonly disappearances: Samples = new Map();
+        private readonly logoffs: Samples = new Map();
+        private readonly garage_samples = new Map<Lessy.Source, { lat: number; lon: number; minutes: number; count: number }>();
+        private readonly gone = new Map<string, { state: BusState; source: Lessy.Source }>(); // stopped reporting recently
         private readonly speeds: Samples = new Map();
         private readonly occupancy: Samples = new Map();
         private readonly layouts = new Map<string, Layout>();
@@ -346,19 +481,27 @@ export namespace Analyzer {
             const time = snapshot.timestamp.getTime();
             if (this.previous_time !== undefined && time <= this.previous_time) return;
             const previous_time = this.previous_time;
+            // Gone long enough to have logged off rather than dropped out. A collection gap (overnight) says nothing.
+            const contiguous = previous_time !== undefined && time - previous_time <= MAX_SNAPSHOT_GAP_MINUTES * MINUTE_MS;
+            for (const [bus_key, { state, source }] of this.gone) {
+                if (time - state.time <= LOGOFF_MIN_GONE_MINUTES * MINUTE_MS) continue;
+                if (contiguous) this.record_logoff(state, source);
+                this.gone.delete(bus_key);
+            }
             const present = new Set<string>();
             for (const bus of snapshot.buses) {
                 const bus_key = Lessy.key(bus);
                 present.add(bus_key);
-                const previous = states.get(bus_key);
                 const last_updated = bus.last_updated.getTime();
-                // No new report since last time (or a long-silent bus): nothing new was observed.
-                if (previous !== undefined && last_updated === previous.last_updated) continue;
                 if (time - last_updated > STALE_REPORT_MINUTES * MINUTE_MS) {
-                    if (previous !== undefined) this.close_visit(previous, previous.time);
+                    const stale = states.get(bus_key);
+                    if (stale !== undefined) this.end_session(bus_key, bus.source, stale);
                     states.delete(bus_key);
                     continue;
                 }
+                const previous = states.get(bus_key) ?? this.revive(bus_key);
+                // No new report since last time: nothing new was observed.
+                if (previous !== undefined && last_updated === previous.last_updated) continue;
 
                 const route = RoutePath.find_route(routes, bus);
                 const path_m = route && RoutePath.position(bus, route);
@@ -369,11 +512,14 @@ export namespace Analyzer {
                 const stationary = bus.speed_mph !== undefined
                     ? bus.speed_mph < STATIONARY_MPH
                     : fresh && (moved_m ?? distance_m(previous, bus)) < STATIONARY_M;
-                const state: BusState = { lat: bus.lat, lon: bus.lon, passenger_count: bus.passenger_count, time, last_updated, route, path_m, stop_key, stationary };
+                const state: BusState = { lat: bus.lat, lon: bus.lon, passenger_count: bus.passenger_count, time, last_updated, route, path_m, stop_key, stationary, bus_key, on_since: time, served: path_m !== undefined };
 
                 if (!fresh) {
                     if (previous !== undefined) this.close_visit(previous, previous.time);
                 } else {
+                    state.on_since = previous.on_since;
+                    state.served ||= previous.served;
+                    if (path_m === undefined && previous.served) state.left_route_at = previous.left_route_at ?? time;
                     const midpoint = (previous.time + time) / 2;
                     const minutes = (time - previous.time) / MINUTE_MS;
                     // Dwells start and end at interval midpoints, so each end parked at a stop gives half the
@@ -398,27 +544,31 @@ export namespace Analyzer {
                     if (moved_m !== undefined && moved_m > 0 && moved_m <= MAX_LEG_M && time - previous.time <= MAX_PASS_GAP_S * 1000) {
                         for (const passed of RoutePath.stops_passed(route!, previous.path_m!, moved_m)) {
                             if (passed === previous.visit?.stop_key || passed === stop_key) continue;
+                            this.resolve_decision(previous, 0);
+                            this.record_hold(passed, time, 0);
                             this.record_departure(passed, snapshot.timestamp, load_bin(previous.passenger_count, bus.capacity), false, 0, 0, previous.passenger_count >= 1 ? 0 : undefined);
                         }
                     }
 
                     if (previous.visit !== undefined && previous.visit.stop_key !== stop_key) this.close_visit(previous, midpoint, bus.passenger_count);
                     if (stop_key !== undefined) {
-                        const visit: Visit = previous.visit?.stop_key === stop_key ? previous.visit : { stop_key, count_before: previous.passenger_count, load: load_bin(previous.passenger_count, bus.capacity) };
+                        const visit: Visit = previous.visit?.stop_key === stop_key ? previous.visit : { stop_key, arrived: time, count_before: previous.passenger_count, load: load_bin(previous.passenger_count, bus.capacity) };
                         if (stationary) {
                             visit.stopped_from ??= midpoint;
                             visit.stopped_until = time;
                         }
                         state.visit = visit;
                     }
+                    state.decision = previous.decision;
                 }
                 states.set(bus_key, state);
             }
 
-            if (previous_time !== undefined && time - previous_time <= MAX_SNAPSHOT_GAP_MINUTES * MINUTE_MS) {
+            if (contiguous) {
                 for (const [bus_key, state] of states) {
-                    if (present.has(bus_key) || state.time !== previous_time) continue;
-                    if (state.visit !== undefined) add_bucketed(this.disappearances, state.visit.stop_key, new Date(state.time), 1);
+                    if (present.has(bus_key)) continue;
+                    const [source] = bus_key.split(':') as [Lessy.Source];
+                    this.end_session(bus_key, source, state);
                     states.delete(bus_key);
                 }
             }
@@ -452,18 +602,64 @@ export namespace Analyzer {
             return Math.min(PACE_LIMITS[1], Math.max(PACE_LIMITS[0], ratio));
         }
 
+        // The bus stopped reporting. Whether it logged off is only known once it has stayed gone a while.
+        private end_session(bus_key: string, source: Lessy.Source, state: BusState) {
+            this.close_visit(state, state.time);
+            this.gone.set(bus_key, { state, source });
+        }
+
+        // Back after a dropout too short to be a logoff: carry on where it left off.
+        private revive(bus_key: string) {
+            const entry = this.gone.get(bus_key);
+            this.gone.delete(bus_key);
+            return entry?.state;
+        }
+
+        private resolve_decision(state: BusState, logged_off: 0 | 1) {
+            const decision = state.decision;
+            if (decision === undefined) return;
+            state.decision = undefined;
+            const keys = logoff_keys(decision.stop_key, new Date(decision.time), (decision.time - state.on_since) / MINUTE_MS);
+            for (const key of Object.values(keys)) add_sample(this.logoffs, key, logged_off);
+            add_sample(this.logoffs, bus_logoff_key(state.bus_key, decision.stop_key, new Date(decision.time)), logged_off);
+        }
+
+        private record_logoff(state: BusState, source: Lessy.Source) {
+            if (state.decision === undefined || state.time - state.decision.time > LOGOFF_WINDOW_MINUTES * MINUTE_MS) return;
+            if (state.path_m === undefined && state.left_route_at !== undefined) {
+                const garage = this.garage_samples.get(source) ?? { lat: 0, lon: 0, minutes: 0, count: 0 };
+                garage.lat += state.lat;
+                garage.lon += state.lon;
+                garage.minutes += (state.time - state.left_route_at) / MINUTE_MS;
+                garage.count++;
+                this.garage_samples.set(source, garage);
+            }
+            this.resolve_decision(state, 1);
+        }
+
         // The bus has left state.visit's stop (at time `left`); passenger_count is its load afterwards.
         private close_visit(state: BusState, left: number, passenger_count = state.passenger_count) {
             const visit = state.visit;
             if (visit === undefined) return;
             state.visit = undefined;
+            this.resolve_decision(state, 0);
+            state.decision = { stop_key: visit.stop_key, time: left };
             const date = new Date(left);
             const stopped = visit.stopped_from !== undefined;
             const dwell = stopped ? (Math.min(left, visit.stopped_until! + (left - state.time)) - visit.stopped_from!) / MINUTE_MS : 0;
-            add_bucketed(this.disappearances, visit.stop_key, date, 0);
+            this.record_hold(visit.stop_key, visit.stopped_from ?? visit.arrived, dwell);
             const change = passenger_count - visit.count_before;
             const alighted = visit.count_before >= 1 ? Math.max(0, -change) / visit.count_before : undefined;
             this.record_departure(visit.stop_key, date, visit.load, stopped, dwell, Math.max(0, change), alighted);
+        }
+
+        private record_hold(stop_key: string, arrived: number, dwell_minutes: number) {
+            const gap = schedule_gap(Timetable.loaded_timepoints(new Date(arrived)), stop_key, arrived);
+            if (gap === undefined || dwell_minutes > MAX_DWELL_MINUTES) return;
+            const key = hold_key(stop_key, gap);
+            const histogram = this.hold_histograms.get(key) ?? new Array<number>(MAX_DWELL_MINUTES * 60 / DWELL_BIN_S + 1).fill(0);
+            histogram[Math.floor(Math.max(0, dwell_minutes) * 60 / DWELL_BIN_S)]++;
+            this.hold_histograms.set(key, histogram);
         }
 
         // alighted is the share of riders aboard who got off; undefined when the bus arrived empty.
@@ -512,11 +708,16 @@ export namespace Analyzer {
             const motion = new Map<string, Motion>();
             for (const [bus_key, state] of this.states) {
                 const stopped = state.visit?.stopped_from !== undefined && state.visit.stopped_until === state.time;
-                motion.set(bus_key, { stationary: state.stationary, stopped_since: stopped ? state.visit!.stopped_from : undefined });
+                motion.set(bus_key, { stationary: state.stationary, stopped_since: stopped ? state.visit!.stopped_from : undefined, on_since: state.on_since, left_route_at: state.left_route_at });
+            }
+            const garages = new Map<Lessy.Source, Garage>();
+            for (const [source, garage] of this.garage_samples) {
+                garages.set(source, { lat: garage.lat / garage.count, lon: garage.lon / garage.count, minutes: garage.minutes / garage.count });
             }
             return {
                 motion,
                 dwell_histograms: this.dwell_histograms,
+                hold_histograms: this.hold_histograms,
                 last_departure: this.last_departure,
                 profile: this.profile,
                 pace: { busgenius: this.pace_of('busgenius'), mountain_line: this.pace_of('mountain_line') },
@@ -526,7 +727,8 @@ export namespace Analyzer {
                 dwells: this.dwells,
                 stop_rates: this.stop_rates,
                 segment_speeds: this.segment_speeds,
-                disappearances: this.disappearances,
+                logoffs: this.logoffs,
+                garages,
                 terminal_priors: this.terminal_priors,
                 speed_mph: {
                     busgenius: speed_of_source('busgenius'),
@@ -593,13 +795,15 @@ export namespace Analyzer {
     // Dwell left at the stop the bus is at now. Still moving: it may yet stop if the stop is ahead, and has
     // left it if it's behind. Sitting there: E[D - waited | D > waited] from the stop's dwells, with waited
     // unknown meaning we caught it at a random moment of its dwell (E[D²] / 2E[D]).
-    function remaining_dwell_minutes(bus: Lessy.Bus, stop_key: string, approaching: boolean, model: Model, timestamp: Date, demand: Demand) {
+    // hold: the timepoint's dwells for when this bus got there, which replace the stop's usual ones.
+    function remaining_dwell_minutes(bus: Lessy.Bus, stop_key: string, approaching: boolean, model: Model, timestamp: Date, demand: Demand, hold?: number[]) {
         const motion = model.motion.get(Lessy.key(bus));
         const moving = bus.speed_mph !== undefined ? bus.speed_mph >= STATIONARY_MPH : motion !== undefined && !motion.stationary;
+        if (moving && hold !== undefined) return approaching ? histogram_mean(hold) : 0;
         if (moving) return approaching ? expected_dwell_minutes(model, stop_key, bus.source, timestamp, demand) : 0;
         const since = motion?.stopped_since;
         const waited = since !== undefined ? Math.max(0, (bus.last_updated.getTime() - since) / MINUTE_MS) : undefined;
-        const histogram = model.dwell_histograms.get(stop_key);
+        const histogram = hold ?? model.dwell_histograms.get(stop_key);
         const total = histogram?.reduce((sum, count) => sum + count, 0) ?? 0;
         if (histogram === undefined || total < MIN_HISTOGRAM_DWELLS) {
             const dwell = stopped_dwell_minutes(model, stop_key, bus.source, timestamp);
@@ -620,6 +824,22 @@ export namespace Analyzer {
         return waited === undefined ? squared / weight / 2 : remaining / weight;
     }
 
+    function histogram_mean(histogram: number[]) {
+        let total = 0, minutes = 0;
+        histogram.forEach((count, bin) => {
+            total += count;
+            minutes += count * (bin + 0.5) * DWELL_BIN_S / 60;
+        });
+        return total > 0 ? minutes / total : 0;
+    }
+
+    // The learned dwells at a timepoint for a bus getting there at `arrived`, if there are enough of them.
+    function hold_histogram(model: Model, network: Lessy.Network, stop_key: string, arrived: number) {
+        const gap = schedule_gap(network.timepoints, stop_key, arrived);
+        const histogram = gap !== undefined ? model.hold_histograms.get(hold_key(stop_key, gap)) : undefined;
+        return histogram !== undefined && histogram.reduce((sum, count) => sum + count, 0) >= MIN_HISTOGRAM_DWELLS ? histogram : undefined;
+    }
+
     // Travel speed on the leg into stop_key, from history of that leg; falls back to the source average.
     function leg_meters_per_min(model: Model, route: Lessy.Route, stop_key: string, timestamp: Date) {
         const sample = lookup_sample(model.segment_speeds, segment_key(route, stop_key), timestamp, true);
@@ -627,14 +847,21 @@ export namespace Analyzer {
         return usual / model.pace[route.source];
     }
 
-    function disappear_probability(model: Model, stop_key: string, timestamp: Date) {
-        const sample = lookup_sample(model.disappearances, stop_key, timestamp);
-        const prior = model.terminal_priors.has(stop_key) ? TERMINAL_PRIOR : 0;
-        return ((sample?.sum ?? 0) + prior * PRIOR_WEIGHT) / ((sample?.count ?? 0) + PRIOR_WEIGHT);
+    function logit(p: number) {
+        const clamped = Math.min(1 - 1e-4, Math.max(1e-4, p));
+        return Math.log(clamped / (1 - clamped));
     }
 
-    function disappears_at(model: Model, stop_key: string, timestamp: Date) {
-        return disappear_probability(model, stop_key, timestamp) >= DISAPPEAR_THRESHOLD;
+    // Chance the bus logs off after visiting stop_key at `at`, having been on duty that long. Time on duty and hour of
+    // day are each shrunk toward the stop's overall rate and shift its log-odds independently.
+    export function logoff_probability_of(model: Model, bus_key: string, stop_key: string, at: Date, on_duty_minutes: number) {
+        const keys = logoff_keys(stop_key, at, on_duty_minutes);
+        const shrunk = (sample: Sample | undefined, prior: number) => ((sample?.sum ?? 0) + prior * LOGOFF_PRIOR_WEIGHT) / ((sample?.count ?? 0) + LOGOFF_PRIOR_WEIGHT);
+        const base = shrunk(model.logoffs.get(keys.stop), model.terminal_priors.has(stop_key) ? TERMINAL_LOGOFF_PRIOR : STOP_LOGOFF_PRIOR);
+        const by_duty = shrunk(model.logoffs.get(keys.duty), base);
+        const by_hour = shrunk(model.logoffs.get(keys.hour), base);
+        const by_bus = shrunk(bus_logoff_sample(model, bus_key, stop_key, at), base);
+        return 1 / (1 + Math.exp(-(logit(by_duty) + logit(by_hour) + logit(by_bus) - 2 * logit(base))));
     }
 
     function travelled_m(previous: BusState, current: Pick<BusState, 'route' | 'path_m'>) {
@@ -705,16 +932,27 @@ export namespace Analyzer {
             .sort((a, b) => a.ahead_m - b.ahead_m);
         const is_current = (ahead_m: number) => ahead_m <= STOP_RADIUS_M || (route.loop && route.length_m - ahead_m <= STOP_RADIUS_M);
 
+        const on_duty = (live_time.getTime() - (model.motion.get(bus_key)?.on_since ?? live_time.getTime())) / MINUTE_MS;
+        let staying = 1;
+        const logoff_at = (stop_key: string, arrive_min: number) => {
+            const logoff_probability = logoff_probability_of(model, bus_key, stop_key, new Date(live_time.getTime() + arrive_min * MINUTE_MS), on_duty + arrive_min);
+            staying *= 1 - logoff_probability;
+            return { logoff_probability, gone_probability: 1 - staying, disappears: 1 - staying >= DISAPPEAR_THRESHOLD };
+        };
+
         const events: StopEvent[] = [];
         let clock = 0;
         let travelled = 0;
         const current = ahead.find(stop => is_current(stop.ahead_m));
         let meters_per_min = model.speed_mph[bus.source] * METERS_PER_MILE / 60;
         if (current !== undefined) {
-            clock = leave(current.stop_key, remaining_dwell_minutes(bus, current.stop_key, current.ahead_m <= STOP_RADIUS_M, model, live_time, demand_at(current.stop_key, 0)));
-            const disappears = disappears_at(model, current.stop_key, live_time);
-            events.push({ stop_key: current.stop_key, travelled_m: 0, arrive_min: 0, depart_min: clock, disappears, current: true, meters_per_min });
-            if (disappears) return { route, start_m, meters_per_min, events };
+            const motion = model.motion.get(bus_key);
+            const hold = hold_histogram(model, network, current.stop_key, motion?.stopped_since ?? live_time.getTime());
+            const remaining = remaining_dwell_minutes(bus, current.stop_key, current.ahead_m <= STOP_RADIUS_M, model, live_time, demand_at(current.stop_key, 0), hold);
+            clock = hold !== undefined ? remaining : leave(current.stop_key, remaining);
+            const logoff = logoff_at(current.stop_key, 0);
+            events.push({ stop_key: current.stop_key, travelled_m: 0, arrive_min: 0, depart_min: clock, ...logoff, current: true, meters_per_min });
+            if (logoff.disappears) return { route, start_m, meters_per_min, events };
         }
 
         const laps = route.loop ? MAX_LAPS : 1;
@@ -726,10 +964,13 @@ export namespace Analyzer {
                 meters_per_min = leg_meters_per_min(model, route, stop.stop_key, live_time);
                 const arrive_min = clock + (stop_travelled - travelled) / meters_per_min;
                 if (arrive_min > horizon_min) return { route, start_m, meters_per_min, events };
-                const depart_min = leave(stop.stop_key, arrive_min + expected_dwell_minutes(model, stop.stop_key, bus.source, live_time, demand_at(stop.stop_key, arrive_min)));
-                const disappears = disappears_at(model, stop.stop_key, live_time);
-                events.push({ stop_key: stop.stop_key, travelled_m: stop_travelled, arrive_min, depart_min, disappears, current: false, meters_per_min });
-                if (disappears) return { route, start_m, meters_per_min, events };
+                const hold = hold_histogram(model, network, stop.stop_key, live_time.getTime() + arrive_min * MINUTE_MS);
+                const depart_min = hold !== undefined
+                    ? arrive_min + histogram_mean(hold)
+                    : leave(stop.stop_key, arrive_min + expected_dwell_minutes(model, stop.stop_key, bus.source, live_time, demand_at(stop.stop_key, arrive_min)));
+                const logoff = logoff_at(stop.stop_key, arrive_min);
+                events.push({ stop_key: stop.stop_key, travelled_m: stop_travelled, arrive_min, depart_min, ...logoff, current: false, meters_per_min });
+                if (logoff.disappears) return { route, start_m, meters_per_min, events };
                 clock = depart_min;
                 travelled = stop_travelled;
             }
@@ -891,16 +1132,42 @@ export namespace Analyzer {
         return meters;
     }
 
-    function on_route(bus: Lessy.Bus, trip: Journey, travelled: number) {
+    function on_route(trip: Journey, travelled: number) {
         const moved = RoutePath.advance(trip.route, trip.start_m, travelled);
-        return { ...moved.point, heading_deg: moved.heading, path_distance_m: bus.path_distance_m !== undefined ? moved.distance_m : undefined };
+        return { ...moved.point, heading_deg: moved.heading, path_distance_m: moved.distance_m };
+    }
+
+    // A bus that has logged off drives from `from` to its yard (straight there: the road isn't known) and drops off the
+    // feed when it usually does; `driven` minutes of the `total` drive are behind it.
+    function to_garage(bus: Lessy.Bus, from: LatLon, garage: Garage | undefined, driven: number, total: number, timestamp: Date): Lessy.Bus | undefined {
+        if (garage === undefined || driven >= total) return undefined;
+        const fraction = driven / total;
+        const heading = Math.atan2((garage.lon - from.lon) * Math.cos(from.lat * Math.PI / 180), garage.lat - from.lat) * 180 / Math.PI;
+        return {
+            ...bus,
+            lat: from.lat + (garage.lat - from.lat) * fraction,
+            lon: from.lon + (garage.lon - from.lon) * fraction,
+            heading_deg: (heading + 360) % 360,
+            path_distance_m: undefined,
+            last_updated: timestamp
+        };
     }
 
     // Mountain Line buses are drawn strictly on their route, even at their live position.
     function extrapolate_bus(bus: Lessy.Bus, trip: Journey | undefined, model: Model, timestamp: Date, elapsed: number): Lessy.Bus | undefined {
-        // Off its route or not reporting: its raw distance along the route can't be trusted (parked buses report 0).
-        if (trip === undefined) return { ...bus, path_distance_m: undefined, last_updated: timestamp };
-        if (elapsed <= 0) return bus.source === 'mountain_line' ? { ...bus, ...on_route(bus, trip, 0), last_updated: timestamp } : { ...bus, last_updated: timestamp };
+        if (trip === undefined) {
+            // Left its route after serving it: on its way to the yard.
+            const left_route_at = model.motion.get(Lessy.key(bus))?.left_route_at;
+            const garage = model.garages.get(bus.source);
+            if (left_route_at !== undefined && garage !== undefined) {
+                if (elapsed <= 0) return { ...bus, path_distance_m: undefined, last_updated: timestamp };
+                const driven = (bus.last_updated.getTime() - left_route_at) / MINUTE_MS;
+                return to_garage(bus, bus, garage, elapsed, Math.max(MIN_GARAGE_REMAINING_MINUTES, garage.minutes - driven), timestamp);
+            }
+            // Off its route or not reporting: its raw distance along the route can't be trusted (parked buses report 0).
+            return { ...bus, path_distance_m: undefined, last_updated: timestamp };
+        }
+        if (elapsed <= 0) return bus.source === 'mountain_line' ? { ...bus, ...on_route(trip, 0), last_updated: timestamp } : { ...bus, last_updated: timestamp };
 
         const passed: string[] = [];
         let travelled = 0;
@@ -914,7 +1181,10 @@ export namespace Analyzer {
                 next = event;
                 break;
             }
-            if (event.disappears && elapsed >= event.depart_min) return undefined;
+            if (event.disappears && elapsed >= event.depart_min) {
+                const at_stop = on_route(trip, event.travelled_m);
+                return to_garage(bus, at_stop, model.garages.get(bus.source), elapsed - event.depart_min, model.garages.get(bus.source)?.minutes ?? 0, timestamp);
+            }
             if (!event.current) passed.push(event.stop_key);
             travelled = event.travelled_m;
             moving_since = event.depart_min;
@@ -923,14 +1193,14 @@ export namespace Analyzer {
                 break;
             }
         }
-        if (!at_stop && next !== undefined && bus.source === 'mountain_line') {
+        if (!at_stop && next !== undefined) {
             const fraction = (elapsed - moving_since) / (next.arrive_min - moving_since);
             travelled += along_profile(model, trip.route, trip.start_m + travelled, next.travelled_m - travelled, fraction);
         } else if (!at_stop) travelled += (elapsed - moving_since) * meters_per_min;
 
         return {
             ...bus,
-            ...on_route(bus, trip, travelled),
+            ...on_route(trip, travelled),
             passenger_count: projected_load(model, bus, passed, timestamp),
             last_updated: timestamp
         };
@@ -985,5 +1255,120 @@ export namespace Analyzer {
         return live.buses
             .map(bus => extrapolate_bus(bus, trips.get(Lessy.key(bus)), model, timestamp, elapsed))
             .filter((bus): bus is Lessy.Bus => bus !== undefined);
+    }
+
+    // Where buses on this route usually crawl, from the learned speed profile.
+    export function slow_zones(model: Model, route: Lessy.Route): SlowZone[] {
+        const bins = Math.ceil(route.length_m / PROFILE_BIN_M);
+        const speeds: (number | undefined)[] = [];
+        for (let bin = 0; bin < bins; bin++) {
+            const sample = model.profile.get(`${Lessy.key(route)}#${bin}`);
+            speeds.push(sample !== undefined && sample.count >= MIN_PROFILE_MINUTES ? sample.sum / sample.count : undefined);
+        }
+        const known = speeds.filter((speed): speed is number => speed !== undefined).sort((a, b) => a - b);
+        if (known.length === 0) return [];
+        const typical = known[Math.floor(known.length / 2)];
+        const to_mph = (meters_per_min: number) => meters_per_min * 60 / METERS_PER_MILE;
+
+        const zones: SlowZone[] = [];
+        let bin = 0;
+        while (bin < bins) {
+            if (!(speeds[bin]! < SLOW_ZONE_RATIO * typical)) {
+                bin++;
+                continue;
+            }
+            let meters = 0, minutes = 0;
+            const from_m = bin * PROFILE_BIN_M;
+            for (; bin < bins && speeds[bin]! < SLOW_ZONE_RATIO * typical; bin++) {
+                const length = Math.min((bin + 1) * PROFILE_BIN_M, route.length_m) - bin * PROFILE_BIN_M;
+                meters += length;
+                minutes += length / speeds[bin]!;
+            }
+            const to_m = Math.min(bin * PROFILE_BIN_M, route.length_m);
+            const delay_s = (minutes - meters / typical) * 60;
+            if (delay_s < MIN_SLOW_ZONE_DELAY_S) continue;
+            const stop = Object.entries(route.stop_distances_m)
+                .filter(([, stop_m]) => stop_m >= from_m - STOP_RADIUS_M && stop_m <= to_m + STOP_RADIUS_M)
+                .sort((a, b) => Math.abs(a[1] - (from_m + to_m) / 2) - Math.abs(b[1] - (from_m + to_m) / 2))[0];
+            zones.push({ source: route.source, route_id: route.id, from_m, to_m, speed_mph: to_mph(meters / minutes), typical_mph: to_mph(typical), delay_s, stop_key: stop?.[0] });
+        }
+        return zones;
+    }
+
+    // Drops keyframes a straight line between their neighbours already reproduces within TRACK_TOLERANCE_M.
+    function thin_track(points: TrackPoint[]) {
+        if (points.length <= 2) return points;
+        const off_line = (a: TrackPoint, b: TrackPoint, p: TrackPoint) => {
+            const t = (p[0] - a[0]) / (b[0] - a[0]);
+            const load_off = Math.abs(a[5] + (b[5] - a[5]) * t - p[5]) > 0.5;
+            if (a[1] !== null && b[1] !== null && p[1] !== null) return load_off || Math.abs(a[1] + (b[1] - a[1]) * t - p[1]) > TRACK_TOLERANCE_M;
+            if ((a[1] === null) !== (p[1] === null) || (b[1] === null) !== (p[1] === null)) return true;
+            const expected = { lat: a[2] + (b[2] - a[2]) * t, lon: a[3] + (b[3] - a[3]) * t };
+            return load_off || distance_m(expected, { lat: p[2], lon: p[3] }) > TRACK_TOLERANCE_M;
+        };
+        const kept: TrackPoint[] = [points[0]];
+        let anchor = 0;
+        for (let end = 2; end < points.length; end++) {
+            for (let i = anchor + 1; i < end; i++) {
+                if (!off_line(points[anchor], points[end], points[i])) continue;
+                anchor = end - 1;
+                kept.push(points[anchor]);
+                break;
+            }
+        }
+        kept.push(points[points.length - 1]);
+        return kept;
+    }
+
+    // Every live bus's predicted path over the next horizon_s seconds from context.now, as keyframes plus the stops it
+    // reaches, for a client to scrub through without asking again.
+    export function predict_tracks(context: Context, horizon_s: number): Track[] {
+        const { model, network, live } = context;
+        if (live === undefined) return [];
+        const now = context.now ?? new Date();
+        const trips = live_trips(live, network, model, now);
+        const tracks: Track[] = [];
+        for (const bus of live.buses) {
+            const trip = trips.get(Lessy.key(bus));
+            const times = new Set<number>();
+            for (let offset = 0; offset <= horizon_s; offset += TRACK_STEP_S) times.add(offset);
+            for (const event of trip?.events ?? []) {
+                for (const minutes of [event.arrive_min, event.depart_min]) {
+                    if (minutes > 0 && minutes * 60 < horizon_s) times.add(minutes * 60);
+                }
+            }
+            const points: TrackPoint[] = [];
+            let along: number | undefined;
+            let previous_m: number | undefined;
+            let gone_s: number | undefined;
+            for (const offset of [...times].sort((a, b) => a - b)) {
+                const at = extrapolate_bus(bus, trip, model, new Date(now.getTime() + offset * 1000), offset / 60);
+                if (at === undefined) {
+                    gone_s = offset;
+                    break;
+                }
+                let distance: number | null = null;
+                const at_m = at.path_distance_m ?? (trip !== undefined && offset === 0 ? trip.start_m : undefined);
+                if (trip !== undefined && at_m !== undefined) {
+                    // Buses only move forward, so a drop in distance is a loop coming round again.
+                    along = along === undefined ? at_m : along + (trip.route.loop ? ((at_m - previous_m! + trip.route.length_m) % trip.route.length_m) : at_m - previous_m!);
+                    previous_m = at_m;
+                    distance = along;
+                }
+                points.push([offset, distance, at.lat, at.lon, at.heading_deg, at.passenger_count]);
+            }
+            tracks.push({
+                id: bus.id,
+                source: bus.source,
+                route_id: bus.route_id,
+                capacity: bus.capacity,
+                points: thin_track(points),
+                events: (trip?.events ?? [])
+                    .filter(event => event.arrive_min * 60 <= horizon_s)
+                    .map(event => ({ stop_key: event.stop_key, arrive_s: Math.max(0, event.arrive_min * 60), depart_s: event.depart_min * 60, logoff_probability: event.logoff_probability, gone_probability: event.gone_probability })),
+                gone_s
+            });
+        }
+        return tracks;
     }
 }
