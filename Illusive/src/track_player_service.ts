@@ -24,6 +24,9 @@ import { Illusi } from '@origin/illusi/illusi';
 import { RequestQueue } from './db/sync/request_queue';
 import { shareplay_active, shareplay_add, shareplay_guest } from './shareplay';
 import EverythingPlayer, { AppKilledPlaybackBehavior, Capability, EQUALIZER_FREQUENCIES, Event, RepeatMode } from 'react-native-everything-player';
+import { observe_potoken_failures, report_playback_error_potoken } from './potoken_reporter';
+
+const TRACK_PLAYER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36';
 
 export let trackplayer_has_been_setup = false;
 
@@ -213,7 +216,7 @@ export function illusive_track_to_track_player_track(track: Track): EPTrack {
 		artwork: artwork_of(track),
 		startTime: track.meta?.begdur,
 		endTime: track.meta?.enddur,
-		userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36',
+		userAgent: TRACK_PLAYER_USER_AGENT,
 		contentType: 'audio/mp4',
 		headers: {},
 		otherData: track,
@@ -348,6 +351,8 @@ async function count_track_play(uid: string) {
 	await SQLTrackPlays.insert_track_play(track.uid);
 }
 
+let unobserve_potoken: (() => void) | undefined;
+
 function host_control(control: () => unknown) {
 	return async () => {
 		if (shareplay_guest()) return;
@@ -357,7 +362,10 @@ function host_control(control: () => unknown) {
 
 export async function playback_service() {
 	EverythingPlayer.addEventListener(Event.RemoteDuck, async (_) => { return; });
+	unobserve_potoken?.();
+	unobserve_potoken = observe_potoken_failures(active_track, TRACK_PLAYER_USER_AGENT);
 	EverythingPlayer.addEventListener(Event.PlaybackError, async (data) => {
+		report_playback_error_potoken(data, active_track());
 		await track_player_on_error(reinterpret_cast<{ error: string }>(data)).catch(catch_log);
 	});
 	EverythingPlayer.addEventListener(Event.PlaybackTrackResolveFailed, async () => {

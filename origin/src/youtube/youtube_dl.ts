@@ -15,6 +15,7 @@ import { YouTubeSession } from '@origin/youtube/session';
 import type { CookieJar } from '@common/utils/cookie_util';
 import { reinterpret_cast } from '@common/cast';
 import type { SabrStreamConfig } from 'googlevideo/sabr-stream';
+import { version as YOUTUBEI_VERSION } from 'youtubei.js/package.json';
 
 export type VideoInfo = Awaited<ReturnType<Innertube['getInfo']>>;
 export interface ExtendedSabrStreamConfig extends SabrStreamConfig {
@@ -84,6 +85,49 @@ export namespace YouTubeDL {
 	async function get_sabr_client(cookie?: string): Promise<Innertube> {
 		await load_native_jseval();
 		return await YouTubeSession.get(session_opts(cookie), undefined, { retrieve_player: true, user_agent: SABR_PLAYER_USER_AGENT });
+	}
+
+	export interface SessionSnapshot {
+		client_name: string;
+		client_version: string;
+		user_agent?: string;
+		visitor_data?: string;
+		logged_in: boolean;
+		account_index: number;
+		lang: string;
+		player_id?: string;
+		signature_timestamp?: number;
+		cookie?: string;
+	}
+	export interface DebugSnapshot {
+		youtubei_version: string;
+		potoken_session: SessionSnapshot;
+		sabr_session: SessionSnapshot;
+	}
+
+	function session_snapshot(client: Innertube): SessionSnapshot {
+		const session = client.session;
+		return {
+			client_name: session.client_name,
+			client_version: session.client_version,
+			user_agent: session.user_agent ?? session.context.client.userAgent,
+			visitor_data: session.context.client.visitorData,
+			logged_in: session.logged_in,
+			account_index: session.account_index,
+			lang: session.lang,
+			player_id: session.player?.player_id,
+			signature_timestamp: session.player?.signature_timestamp,
+			cookie: session.cookie
+		};
+	}
+
+	export async function debug_snapshot(): PromiseResult<DebugSnapshot> {
+		try {
+			const [potoken_client, sabr_client] = await Promise.all([get_innertube_client(), get_sabr_client()]);
+			return { youtubei_version: YOUTUBEI_VERSION, potoken_session: session_snapshot(potoken_client), sabr_session: session_snapshot(sabr_client) };
+		} catch (error) {
+			return generror_catch(error, 'Failed to snapshot YouTube sessions', 'LOW');
+		}
 	}
 
 	export function get_chapters(info: VideoInfo) {
@@ -183,6 +227,7 @@ export namespace YouTubeDL {
 			clientVersion: ctx.clientVersion
 		};
 
+		let mint_requests = 0;
 		return {
 			videoId: video_id,
 			serverAbrStreamingUrl: sabr_server_url,
@@ -193,7 +238,11 @@ export namespace YouTubeDL {
 			cookie: client.session.cookie,
 			duration: player_response.video_details?.duration ?? 0,
 			callbacks: {
-				onMintPoToken: async () => fetch_potoken_bytes(video_id),
+				onMintPoToken: async () => {
+					mint_requests += 1;
+					if (mint_requests > 1) PoToken.report_rejection(video_id, mint_requests - 1);
+					return fetch_potoken_bytes(video_id);
+				},
 				onReloadPlayerResponse: async (playback_context) => {
 					const client = await get_sabr_client();
 					const player_response = await make_player_request(client, video_id, playback_context);
