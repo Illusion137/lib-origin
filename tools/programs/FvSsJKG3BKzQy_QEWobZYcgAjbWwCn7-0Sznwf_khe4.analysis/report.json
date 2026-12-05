@@ -1,0 +1,80 @@
+{
+  "interpreter_hash": "FvSsJKG3BKzQy_QEWobZYcgAjbWwCn7-0Sznwf_khe4",
+  "global_name": "trayride",
+  "analyzed_at": "2026-12-03T20:51:54.034Z",
+  "sizes": {
+    "program_chars": 10147,
+    "interpreter_chars": 64343,
+    "compiled_scripts": 182
+  },
+  "response": {
+    "total_bytes": 757,
+    "marker_ok": true,
+    "body_bytes": 752,
+    "printable_runs": 1,
+    "printable_pct": 1
+  },
+  "inner_cipher": {
+    "key": [
+      0,
+      0,
+      816242312,
+      3828925035
+    ],
+    "delta": 2233517989,
+    "delta_hex": "0x8520c7a5",
+    "rounds": 32
+  },
+  "k0_constant_1296_hits": [
+    {
+      "source": 0,
+      "line": 5,
+      "text": "'(function(){var PX=function(I,l,x,d,Z,X,f,Q,Y,c,S,g,r,H){for(H=52;H!=84;)if(H==14)H=38;else if(H==79)H=(X^14)>>4?56:60;else if(H==12)Y+=I,x=(Q=x<<I,f=d[l],2*(Q"
+    },
+    {
+      "source": 1,
+      "line": 4546,
+      "text": "(function(){var PX=function(I,l,x,d,Z,X,f,Q,Y,c,S,g,r,H){for(H=52;H!=84;)if(H==14)H=38;else if(H==79)H=(X^14)>>4?56:60;else if(H==12)Y+=I,x=(Q=x<<I,f=d[l],2*(Q|"
+    },
+    {
+      "source": 100,
+      "line": 1,
+      "text": "0,F0=function(I,l,x,d,Z,X,f,Q){f=Z[I]|(X=Z[3]|0,0);{Q=0;while(Q<14)X=X>>>8|X<<24,X+=f|0,d=d>>>8|d<<24,X^=Q+1296,d+=l|0,d^=f+1296,f=f<<3|f>>>29,l=l<<3|l>>>29,f^="
+    }
+  ],
+  "xtea_delta_hits": [
+    {
+      "source": 171,
+      "line": 1,
+      "text": "[0,0,816242312,3828925035,2233517989,71472575648]"
+    }
+  ],
+  "candidate_cipher_arrays": [
+    {
+      "source": 171,
+      "nums": [
+        0,
+        0,
+        816242312,
+        3828925035,
+        2233517989,
+        71472575648
+      ],
+      "xtea_rounds": 32
+    }
+  ],
+  "candidate_append_functions": [
+    "PX=function(I,l,x,d,Z,X,f,Q,Y,c,S,g,r,H){",
+    "Sw=function(I,l,x,d,Z,X,f,Q,Y){",
+    "f=function(c,S,g,r,H,T,q,v,P){",
+    "f=function(c){",
+    "fY=function(I,l,x,d,Z,X,f,Q){",
+    "zw=function(){",
+    "tB=function(){",
+    "qP=function(){",
+    "IW=function(I,l,x,d,Z,X,f,Q,Y,c,S,g,r){",
+    "AO=function(I,l,x,d,Z,X,f,Q,Y,c){",
+    "Y=function(S,g,r,H,T,q,v,P,n){",
+    "Y=function(S){"
+  ]
+}
