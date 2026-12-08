@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import type { WebPoSignalOutput } from 'bgutils-js/shared-types';
 import { YouTubeSession } from '@origin/youtube/session';
 import { load_native_botguard } from '@native/botguard_solver/botguard_solver';
-import { botguard_solver_config } from '@native/botguard_solver/botguard_solver.base';
+import { botguard_solver_config, interpreter_url_of } from '@native/botguard_solver/botguard_solver.base';
 import type { BotGuardWebPo, BotGuardInnerData, EnvReads } from '@native/botguard_solver/botguard_solver.base';
 
 const REAL_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -26,15 +26,10 @@ interface StoredRecord {
 interface Challenge { interpreter_url: string; program: string; global_name: string; interpreter_hash: string; }
 interface NodeSide { environment: EnvReads; bg_response: string; challenge: Challenge; }
 
-function interpreter_url_of(bg: { interpreter_url: { private_do_not_access_or_else_safe_script_wrapped_value?: string; private_do_not_access_or_else_trusted_resource_url_wrapped_value?: string } }): string {
-	let url = bg.interpreter_url.private_do_not_access_or_else_safe_script_wrapped_value ?? bg.interpreter_url.private_do_not_access_or_else_trusted_resource_url_wrapped_value ?? '';
-	if (url.startsWith('//')) url = `https:${url}`;
-	return url;
-}
-
 // Runs the Node solver against a real challenge and returns the environment values the VM read into the
 // snapshot body, the raw botguard response it produced, and the challenge needed to reproduce it in a browser.
 async function node_fingerprint(): Promise<NodeSide> {
+	botguard_solver_config.deep_diagnostics = true;
 	botguard_solver_config.capture_environment = true;
 	YouTubeSession.preload_cookies();
 	const botguard = await YouTubeSession.get_botguard({});
