@@ -3,15 +3,16 @@ import { WebPoMinter } from 'bgutils-js/webpo';
 import type { Innertube, Types } from 'youtubei.js';
 import { generror, generror_catch } from '@common/utils/error_util';
 import type { PromiseResult } from '@common/types';
-import { TimedCacheValue } from '@common/types';
+import { TimedCache, TimedCacheValue } from '@common/types';
 import { milliseconds_of } from '@common/utils/util';
-import { block_fetch_item, delete_block_fetch_item, get_block_fetch_item } from '@common/utils/timed_util';
+import { create_priority_scheduler } from '@common/utils/timed_util';
 import { base64ToU8, buildURL, getHeaders, u8ToBase64 } from 'bgutils-js/utils';
 import { parse_protobuf_fields } from '@common/utils/protobuf_util';
 import type { WebPoCipher } from '@common/utils/webpo_cipher';
 import { WebPoCodec } from '@origin/youtube/webpo_codec';
-import type { BotGuardWebPo, BotGuardInnerData } from '@native/botguard_solver/botguard_solver.base';
+import type { BotGuardWebPo, BotGuardInnerData, BotGuardSolver } from '@native/botguard_solver/botguard_solver.base';
 import { load_native_botguard } from '@native/botguard_solver/botguard_solver';
+import { botguard_solver_config } from '@native/botguard_solver/botguard_solver.base';
 
 const REQUEST_KEY = 'O43z0dpjhgX20SCx4KAo';
 
@@ -130,7 +131,12 @@ export namespace PoToken {
 		return mint_records.get(content_binding);
 	}
 	export function report_rejection(content_binding: string, attempt: number) {
-		emit({ type: 'rejected', content_binding, attempt, record: mint_records.get(content_binding) });
+		potoken_cache.delete(content_binding);
+		const record = mint_records.get(content_binding);
+		if (record !== undefined && record.decoded?.identifier === undefined && current_minter?.session_inner_cipher !== undefined) {
+			record.decoded = decode_token_info(base64ToU8(record.po_token), content_binding);
+		}
+		emit({ type: 'rejected', content_binding, attempt, record });
 	}
 
 	const PO_TOKEN_FIELD = 6;
@@ -183,6 +189,26 @@ export namespace PoToken {
 		return record;
 	}
 
+	const scheduler = create_priority_scheduler();
+
+	const inner_cipher_cache = new Map<string, WebPoCipher>();
+	function attach_inner_cipher(solver: BotGuardSolver, minter: MinterDiagnostics, bg_challenge: Types.BotGuardSolverChallenge) {
+		if (!botguard_solver_config.deep_diagnostics) return;
+		const cached = inner_cipher_cache.get(minter.interpreter_hash);
+		if (cached !== undefined) {
+			minter.session_inner_cipher = cached;
+			return;
+		}
+		if (solver.extract_inner_key === undefined) return;
+		scheduler.background(async () => {
+			const cipher = inner_cipher_cache.get(minter.interpreter_hash)
+				?? await solver.extract_inner_key!(bg_challenge).catch((error: unknown) => { generror_catch(error, 'Inner key extraction failed', 'INFO', { interpreter_hash: minter.interpreter_hash }); return undefined; });
+			if (cipher === undefined) return;
+			inner_cipher_cache.set(minter.interpreter_hash, cipher);
+			minter.session_inner_cipher = cipher;
+		});
+	}
+
 	const global_minter_cache: TimedCacheValue<WebPoMinter> = new TimedCacheValue<WebPoMinter>();
 	async function create_minter(botguard_manager: BotGuardManager): PromiseResult<WebPoMinter> {
 		const cache_result = global_minter_cache.get();
@@ -214,7 +240,7 @@ export namespace PoToken {
 
 		const bg_challenge = botguard_response.challenge.bg_challenge;
 		const event_id = bg_challenge.ytcfg?.EVENT_ID;
-		const session_inner_cipher = await (solver.extract_inner_key?.(bg_challenge) ?? Promise.resolve(undefined)).catch(() => undefined);
+
 		current_minter = {
 			created_at: Date.now(),
 			integrity_token: token_integrity_data.integrityToken ?? '',
@@ -228,22 +254,38 @@ export namespace PoToken {
 			program: bg_challenge.program,
 			botguard_response_length: botguard_response.web_response.length,
 			ytcfg: bg_challenge.ytcfg,
-			inner_data: (web_po_signal_output as unknown as { innerData?: BotGuardInnerData }).innerData,
-			session_inner_cipher
+			inner_data: (web_po_signal_output as unknown as { innerData?: BotGuardInnerData }).innerData
 		};
+		attach_inner_cipher(solver, current_minter, bg_challenge);
 		emit({ type: 'minter_created', minter: current_minter });
 
 		global_minter_cache.set_with_lifespan(web_po_minter, milliseconds_of({ seconds: token_integrity_data.estimatedTtlSecs }));
 		return web_po_minter;
 	}
 
-	const KEY = 'WEBPO';
-	export async function fetch_minter(botguard_manager: BotGuardManager): PromiseResult<WebPoMinter> {
-		if (global_minter_cache.get() === undefined && get_block_fetch_item(KEY)?.[0] === 'recieved') delete_block_fetch_item(KEY);
-		return await block_fetch_item(KEY, async () => await create_minter(botguard_manager));
+	let minter_build: PromiseResult<WebPoMinter> | undefined;
+	export function fetch_minter(botguard_manager: BotGuardManager): PromiseResult<WebPoMinter> {
+		const cached = global_minter_cache.get();
+		if (cached !== undefined) return Promise.resolve(cached);
+		minter_build ??= create_minter(botguard_manager).finally(() => { minter_build = undefined; });
+		return minter_build;
 	}
 
-	async function mint(botguard_manager: BotGuardManager, content_binding: string): PromiseResult<MintRecord & { bytes: Uint8Array }> {
+	const POTOKEN_CACHE_MS = 30_000;
+	type MintResult = Awaited<PromiseResult<MintRecord & { bytes: Uint8Array }>>;
+	const potoken_cache = new TimedCache<string, Promise<MintResult>>(POTOKEN_CACHE_MS);
+
+	function mint(botguard_manager: BotGuardManager, content_binding: string): Promise<MintResult> {
+		const cached = potoken_cache.get(content_binding);
+		if (cached !== undefined) return cached;
+		const result = scheduler.foreground(async () => await mint_uncached(botguard_manager, content_binding));
+		potoken_cache.add(content_binding, result);
+		const evict = () => { if (potoken_cache.get(content_binding) === result) potoken_cache.delete(content_binding); };
+		result.then((value) => { if ('error' in value) evict(); }, evict);
+		return result;
+	}
+
+	async function mint_uncached(botguard_manager: BotGuardManager, content_binding: string): PromiseResult<MintRecord & { bytes: Uint8Array }> {
 		const web_po_minter = await fetch_minter(botguard_manager);
 		if ('error' in web_po_minter) {
 			emit({ type: 'mint_failed', content_binding, error: web_po_minter.error.message });
@@ -269,7 +311,7 @@ export namespace PoToken {
 	export async function generate_potoken_bytes(botguard_manager: BotGuardManager, content_binding: string): PromiseResult<Uint8Array> {
 		const result = await mint(botguard_manager, content_binding ?? '');
 		if ('error' in result) return result;
-		return result.bytes;
+		return result.bytes.slice();
 	}
 
 }

@@ -1,9 +1,10 @@
 import type { WebPoSignalOutputFunction } from 'bgutils-js/shared-types';
 import type { BotGuardSolver, BotGuardInnerData, EnvReads } from './botguard_solver.base';
-import { botguard_response_fields, botguard_solver_config } from './botguard_solver.base';
+import { botguard_response_fields, botguard_solver_config, fetch_interpreter, interpreter_url_of } from './botguard_solver.base';
 import type { WebPoCipher } from '@common/utils/webpo_cipher';
 import nodejs from 'nodejs-mobile-react-native';
 import { milliseconds_of } from '@common/utils/util';
+import { generror } from '@common/utils/error_util';
 
 const WEB_RESPONSE_CHANNEL = 'BOTGUARD_WEB_RESPONSE';
 const WEB_PO_SIGNAL_OUTPUT_CHANNEL = 'BOTGUARD_WEB_PO_SIGNAL_OUTPUT';
@@ -36,7 +37,7 @@ function on_channel_response(response: ChannelResponse) {
 	if (pending === undefined) return;
 	pending_requests.delete(response.request_id);
 	clearTimeout(pending.timer);
-	if (response.error !== undefined) pending.reject(new Error(response.error));
+	if (response.error !== undefined) pending.reject(generror(`BotGuard node request failed: ${response.error}`, 'LOW', { request_id: response.request_id }).error);
 	else pending.resolve(response.result);
 }
 
@@ -49,7 +50,7 @@ function request<T>(channel: string, payload: Record<string, unknown>): Promise<
 	return new Promise<T>((resolve, reject) => {
 		const timer = setTimeout(() => {
 			pending_requests.delete(request_id);
-			reject(new Error(`BotGuard node request timed out on ${channel}`));
+			reject(generror(`BotGuard node request timed out on ${channel}`, 'LOW', { request_id }).error);
 		}, REQUEST_TIMEOUT_MS);
 		pending_requests.set(request_id, { resolve: resolve as (result: unknown) => void, reject, timer });
 		nodejs.channel.post(channel, { request_id, ...payload });
@@ -68,14 +69,11 @@ function create_web_po_signal_output_function(minter_handle: number): WebPoSigna
 
 export const mobile_botguard_solver: BotGuardSolver = {
 	solve: async (botguard_challenge, binding) => {
-		let interpreter_url = botguard_challenge.interpreter_url.private_do_not_access_or_else_safe_script_wrapped_value ?? botguard_challenge.interpreter_url.private_do_not_access_or_else_trusted_resource_url_wrapped_value ?? '';
-
-		if (interpreter_url.startsWith('//')) interpreter_url = `https:${interpreter_url}`;
-
-		const bg_script_response = await fetch(interpreter_url);
-		const interpreter_javascript = await bg_script_response.text();
+		const interpreter_javascript = await fetch_interpreter(interpreter_url_of(botguard_challenge));
+		if (typeof interpreter_javascript !== 'string') throw interpreter_javascript.error;
 
 		const web_po = 'webPoSignalOutput' in binding;
+		const diagnostics = botguard_solver_config.deep_diagnostics;
 
 		const { botguard_response, minter_handle, ytcfg_reads, env_reads } = await request<WebResponseResult>(WEB_RESPONSE_CHANNEL, {
 			interpreter_javascript,
@@ -84,11 +82,12 @@ export const mobile_botguard_solver: BotGuardSolver = {
 			ytcfg: botguard_challenge.ytcfg,
 			content_binding: web_po ? undefined : binding,
 			web_po,
-			capture_env: botguard_solver_config.capture_environment
+			diagnostics,
+			capture_env: diagnostics && botguard_solver_config.capture_environment
 		});
 
-		if (web_po && minter_handle !== undefined) {
-			binding.webPoSignalOutput.push(create_web_po_signal_output_function(minter_handle));
+		if (web_po && minter_handle !== undefined) binding.webPoSignalOutput.push(create_web_po_signal_output_function(minter_handle));
+		if (web_po && diagnostics) {
 			const inner_data: BotGuardInnerData = { response: botguard_response_fields(botguard_response), ytcfg_reads: ytcfg_reads ?? [] };
 			if (env_reads) inner_data.environment = env_reads;
 			(binding.webPoSignalOutput as unknown as { innerData?: BotGuardInnerData }).innerData = inner_data;
@@ -97,10 +96,8 @@ export const mobile_botguard_solver: BotGuardSolver = {
 		return botguard_response;
 	},
 	extract_inner_key: async (botguard_challenge) => {
-		let interpreter_url = botguard_challenge.interpreter_url.private_do_not_access_or_else_safe_script_wrapped_value ?? botguard_challenge.interpreter_url.private_do_not_access_or_else_trusted_resource_url_wrapped_value ?? '';
-		if (interpreter_url.startsWith('//')) interpreter_url = `https:${interpreter_url}`;
-		const interpreter_javascript = await fetch(interpreter_url).then(response => response.text()).catch(() => undefined);
-		if (interpreter_javascript === undefined) return undefined;
+		const interpreter_javascript = await fetch_interpreter(interpreter_url_of(botguard_challenge));
+		if (typeof interpreter_javascript !== 'string') return undefined;
 		const cipher = await request<WebPoCipher | null>(INNER_KEY_CHANNEL, {
 			interpreter_javascript,
 			program: botguard_challenge.program,

@@ -1,16 +1,12 @@
 import type { BotGuardSolver, BotGuardInnerData } from './botguard_solver.base';
-import { botguard_response_fields, botguard_solver_config } from './botguard_solver.base';
+import { botguard_response_fields, botguard_solver_config, cached_interpreter, fetch_interpreter, interpreter_url_of } from './botguard_solver.base';
+import * as jsdom from 'jsdom';
 import { VirtualConsole, JSDOM } from 'jsdom';
 import { BotGuardClient } from 'bgutils-js/botguard';
 import { extract_inner_key_from_program } from './extract_inner_key.node';
 import { install_env_capture } from './capture_env.node';
 import { CHROME_USER_AGENT, harden_environment } from './harden_environment.node';
-
-function interpreter_url_of(botguard_challenge: Parameters<NonNullable<BotGuardSolver['extract_inner_key']>>[0]): string {
-	let url = botguard_challenge.interpreter_url.private_do_not_access_or_else_safe_script_wrapped_value ?? botguard_challenge.interpreter_url.private_do_not_access_or_else_trusted_resource_url_wrapped_value ?? '';
-	if (url.startsWith('//')) url = `https:${url}`;
-	return url;
-}
+import { create_lock } from '@common/utils/timed_util';
 
 function track_ytcfg_reads(ytcfg: Record<string, unknown>, reads: Set<string>): Record<string, unknown> {
 	return new Proxy(ytcfg, {
@@ -20,16 +16,36 @@ function track_ytcfg_reads(ytcfg: Record<string, unknown>, reads: Set<string>): 
 	});
 }
 
-let solve_lock: Promise<void> = Promise.resolve();
+type RequestInterceptor = (handler: (request: Request) => Promise<Response | undefined> | Response | undefined) => unknown;
+const { requestInterceptor } = jsdom as unknown as { requestInterceptor: RequestInterceptor };
+
+const resources = {
+	interceptors: [
+		requestInterceptor(async (request) => {
+			const cached = await cached_interpreter(request.url);
+			if (typeof cached !== 'string') return undefined;
+			return new Response(cached, { headers: { 'Content-Type': 'text/javascript' } });
+		})
+	]
+} as unknown as 'usable';
+
+const with_solve_lock = create_lock();
 
 export const node_botguard_solver: BotGuardSolver = {
+	preload: async () => {
+		const dom = new JSDOM('<!DOCTYPE html><html><head><script>0</script></head><body></body></html>', { url: 'https://www.youtube.com', runScripts: 'dangerously' });
+		dom.window.close();
+	},
 	solve: (botguard_challenge, binding) => {
-		const run = solve_lock.then(async () => {
+		return with_solve_lock(async () => {
+			const bg_src = interpreter_url_of(botguard_challenge);
+			const interpreter_request = fetch_interpreter(bg_src);
 			const virtual_console = new VirtualConsole();
-			const dom = new JSDOM('<!DOCTYPE html><html lang="en"><head><title></title></head><body></body></html>', { url: 'https://www.youtube.com', referrer: 'https://www.youtube.com/', userAgent: CHROME_USER_AGENT, resources: 'usable', runScripts: 'dangerously', virtualConsole: virtual_console });
+			const dom = new JSDOM('<!DOCTYPE html><html lang="en"><head><title></title></head><body></body></html>', { url: 'https://www.youtube.com', referrer: 'https://www.youtube.com/', userAgent: CHROME_USER_AGENT, resources, runScripts: 'dangerously', virtualConsole: virtual_console });
 
+			const diagnostics = botguard_solver_config.deep_diagnostics && 'webPoSignalOutput' in binding;
 			const ytcfg_reads = new Set<string>();
-			if (botguard_challenge.ytcfg) dom.window.yt = { config_: track_ytcfg_reads(botguard_challenge.ytcfg, ytcfg_reads) };
+			if (botguard_challenge.ytcfg) dom.window.yt = { config_: diagnostics ? track_ytcfg_reads(botguard_challenge.ytcfg, ytcfg_reads) : botguard_challenge.ytcfg };
 
 			Object.assign(globalThis, { ...(botguard_challenge.ytcfg ? { yt: dom.window.yt } : {}), window: dom.window, document: dom.window.document, location: dom.window.location, origin: dom.window.origin });
 			for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent'] as const) {
@@ -43,7 +59,6 @@ export const node_botguard_solver: BotGuardSolver = {
 			Object.defineProperty(dom.window.HTMLCanvasElement.prototype, 'getContext', { value: () => null, writable: true });
 
 			const bg_script = dom.window.document.createElement('script');
-			const bg_src = interpreter_url_of(botguard_challenge);
 			if (bg_src && !bg_src.startsWith('data:')) bg_script.src = bg_src;
 			dom.window.document.head.appendChild(bg_script);
 
@@ -62,9 +77,10 @@ export const node_botguard_solver: BotGuardSolver = {
 				await new Promise<void>(resolve => dom.window.addEventListener('load', () => resolve(), { once: true }));
 			}
 
-			const interpreter_javascript = await fetch(interpreter_url_of(botguard_challenge)).then(response => response.text());
+			const interpreter_javascript = await interpreter_request;
+			if (typeof interpreter_javascript !== 'string') throw interpreter_javascript.error;
 
-			const env_capture = botguard_solver_config.capture_environment && 'webPoSignalOutput' in binding ? install_env_capture(globalThis) : undefined;
+			const env_capture = diagnostics && botguard_solver_config.capture_environment ? install_env_capture(globalThis) : undefined;
 			try {
 				// eslint-disable-next-line @typescript-eslint/no-implied-eval
 				new Function(interpreter_javascript)();
@@ -74,7 +90,7 @@ export const node_botguard_solver: BotGuardSolver = {
 				const botguard_response = 'webPoSignalOutput' in binding
 					? await botguard.snapshot(binding)
 					: await botguard.snapshot({ contentBinding: binding });
-				if ('webPoSignalOutput' in binding) {
+				if (diagnostics && 'webPoSignalOutput' in binding) {
 					const inner_data: BotGuardInnerData = { response: botguard_response_fields(botguard_response), ytcfg_reads: [...ytcfg_reads] };
 					if (env_capture) inner_data.environment = env_capture.reads;
 					(binding.webPoSignalOutput as unknown as { innerData?: BotGuardInnerData }).innerData = inner_data;
@@ -84,12 +100,10 @@ export const node_botguard_solver: BotGuardSolver = {
 				env_capture?.restore();
 			}
 		});
-		solve_lock = run.then(() => undefined, () => undefined);
-		return run;
 	},
-	extract_inner_key: async (botguard_challenge) => {
-		const interpreter_javascript = await fetch(interpreter_url_of(botguard_challenge)).then(response => response.text()).catch(() => undefined);
-		if (interpreter_javascript === undefined) return undefined;
+	extract_inner_key: botguard_challenge => with_solve_lock(async () => {
+		const interpreter_javascript = await fetch_interpreter(interpreter_url_of(botguard_challenge));
+		if (typeof interpreter_javascript !== 'string') return undefined;
 		return await extract_inner_key_from_program(botguard_challenge.program, botguard_challenge.global_name, interpreter_javascript);
-	}
+	})
 };

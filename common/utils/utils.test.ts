@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { create_lock, create_priority_scheduler } from './timed_util';
 import {
 	is_empty, is_number, error_undefined, empty_undefined, small_string, single_case,
 	urlid, join_uri, large_number_string, pad_value_left, extract_string_from_pattern,
@@ -305,5 +306,57 @@ describe('fetch_util.ts', () => {
 		expect(encode_params({ a: 1, b: 'x y' })).toBe('a=1&b=x%20y');
 		expect(encode_params({ a: 1 }, ['k', 'v'])).toBe('a=1&k=v');
 		expect(encode_params({ a: { x: 1 } })).toBe('a=' + encodeURIComponent(JSON.stringify({ x: 1 })));
+	});
+});
+
+describe('create_lock', () => {
+	it('runs tasks one at a time in call order', async () => {
+		const lock = create_lock();
+		const events: string[] = [];
+		const task = (name: string, ms: number) => lock(async () => {
+			events.push(`${name} start`);
+			await new Promise(resolve => setTimeout(resolve, ms));
+			events.push(`${name} end`);
+			return name;
+		});
+		const results = await Promise.all([task('a', 20), task('b', 0), task('c', 5)]);
+		expect(results).toEqual(['a', 'b', 'c']);
+		expect(events).toEqual(['a start', 'a end', 'b start', 'b end', 'c start', 'c end']);
+	});
+	it('keeps going after a task rejects, and rejects only that caller', async () => {
+		const lock = create_lock();
+		const failed = lock(async () => { throw new Error('boom'); });
+		const next = lock(async () => 'ok');
+		await expect(failed).rejects.toThrow('boom');
+		await expect(next).resolves.toBe('ok');
+	});
+});
+
+describe('create_priority_scheduler', () => {
+	const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+	it('runs background tasks only once no foreground task is running', async () => {
+		const { foreground, background } = create_priority_scheduler();
+		const events: string[] = [];
+		const fg = foreground(async () => { events.push('fg start'); await sleep(20); events.push('fg end'); });
+		background(async () => { events.push('bg'); });
+		await fg;
+		await sleep(0);
+		expect(events).toEqual(['fg start', 'fg end', 'bg']);
+	});
+	it('makes a new foreground task wait for a running background task', async () => {
+		const { foreground, background } = create_priority_scheduler();
+		const events: string[] = [];
+		background(async () => { events.push('bg start'); await sleep(20); events.push('bg end'); });
+		await sleep(0);
+		await foreground(async () => { events.push('fg'); });
+		expect(events).toEqual(['bg start', 'bg end', 'fg']);
+	});
+	it('runs background tasks one at a time', async () => {
+		const { background } = create_priority_scheduler();
+		const events: string[] = [];
+		background(async () => { events.push('a start'); await sleep(10); events.push('a end'); });
+		background(async () => { events.push('b start'); await sleep(0); events.push('b end'); });
+		await sleep(40);
+		expect(events).toEqual(['a start', 'a end', 'b start', 'b end']);
 	});
 });

@@ -122,6 +122,10 @@ export class TimedCache<K, V> {
 		return value;
 	}
 
+	delete(key: K) {
+		this.store = this.store.filter(item => item.key !== key);
+	}
+
 	clear_expired() {
 		this.store = this.store.filter(item => item.created_at.getTime() + (this.lifespan_milliseconds) > Date.now());
 	}

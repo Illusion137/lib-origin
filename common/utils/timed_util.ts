@@ -11,6 +11,51 @@ export async function timeout_call(promise: () => Promise<any>, timeout_millisec
 		wait(timeout_milliseconds)
 	]);
 }
+export function create_lock(): <T>(task: () => Promise<T>) => Promise<T> {
+	let tail: Promise<void> = Promise.resolve();
+	return <T>(task: () => Promise<T>): Promise<T> => {
+		const run = tail.then(task);
+		tail = run.then(() => undefined, () => undefined);
+		return run;
+	};
+}
+
+export function create_priority_scheduler() {
+	let active_foreground = 0;
+	let idle_waiters: (() => void)[] = [];
+	let running_background: Promise<void> | undefined;
+
+	async function foreground<T>(task: () => Promise<T>): Promise<T> {
+		while (running_background !== undefined) await running_background;
+		active_foreground += 1;
+		try {
+			return await task();
+		} finally {
+			active_foreground -= 1;
+			if (active_foreground === 0) {
+				const waiters = idle_waiters;
+				idle_waiters = [];
+				for (const waiter of waiters) waiter();
+			}
+		}
+	}
+
+	function background(task: () => Promise<void>): void {
+		const start = async () => {
+			while (active_foreground > 0 || running_background !== undefined) {
+				if (running_background !== undefined) await running_background;
+				else await new Promise<void>(resolve => idle_waiters.push(resolve));
+			}
+			const run: Promise<void> = task().finally(() => { if (running_background === run) running_background = undefined; });
+			running_background = run;
+			await run;
+		};
+		void start();
+	}
+
+	return { foreground, background };
+}
+
 export async function wait_for(condition_function: () => boolean, poll_rate_ms = 400) {
 	const poll = (resolve: () => void) => {
 		if (condition_function()) resolve();

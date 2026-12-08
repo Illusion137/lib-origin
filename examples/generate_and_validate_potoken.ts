@@ -7,12 +7,13 @@ import type { WebPoSignalOutput } from "bgutils-js/shared-types";
 import { YouTubeSession } from "@origin/youtube/session";
 import { PoToken } from "@origin/youtube/potoken";
 import { WebPoCodec } from "@origin/youtube/webpo_codec";
-import type { BotGuardWebPo, BotGuardInnerData } from "@native/botguard_solver/botguard_solver.base";
+import { botguard_solver_config, type BotGuardWebPo, type BotGuardInnerData } from "@native/botguard_solver/botguard_solver.base";
 import { load_native_botguard } from "@native/botguard_solver/botguard_solver";
 
 const VIDEO_ID = "wf4kRfGzflo";
 
 async function main__generate_and_validate_potoken() {
+    botguard_solver_config.deep_diagnostics = true;
     YouTubeSession.preload_cookies();
     const botguard = await YouTubeSession.get_botguard({});
     const solver = await load_native_botguard();

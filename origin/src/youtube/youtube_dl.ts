@@ -16,6 +16,8 @@ import type { CookieJar } from '@common/utils/cookie_util';
 import { reinterpret_cast } from '@common/cast';
 import type { SabrStreamConfig } from 'googlevideo/sabr-stream';
 import { version as YOUTUBEI_VERSION } from 'youtubei.js/package.json';
+import { preload_native_botguard } from '@native/botguard_solver/botguard_solver';
+import { load_native_botguard } from '@native/botguard_solver/botguard_solver';
 
 export type VideoInfo = Awaited<ReturnType<Innertube['getInfo']>>;
 export interface ExtendedSabrStreamConfig extends SabrStreamConfig {
@@ -71,6 +73,10 @@ export namespace YouTubeDL {
 		YouTubeSession.preload_cookies(cookie);
 	}
 
+	export async function preload_botguard() {
+		await preload_native_botguard();
+	}
+
 	function session_opts(cookie?: string): YouTubeSession.Opts {
 		const resolved = cookie ?? preloaded_cookies;
 		if (resolved === undefined) return {};
@@ -79,11 +85,13 @@ export namespace YouTubeDL {
 
 	export async function get_innertube_client(client_type?: ClientType, cookie?: string): Promise<Innertube> {
 		await load_native_jseval();
+		await load_native_botguard();
 		return await YouTubeSession.get(session_opts(cookie), client_type, { retrieve_player: true });
 	}
 
 	async function get_sabr_client(cookie?: string): Promise<Innertube> {
 		await load_native_jseval();
+		await load_native_botguard();
 		return await YouTubeSession.get(session_opts(cookie), undefined, { retrieve_player: true, user_agent: SABR_PLAYER_USER_AGENT });
 	}
 
@@ -196,7 +204,7 @@ export namespace YouTubeDL {
 	async function resolve_sabr_info_attempt(video_id: string): Promise<ExtendedSabrStreamConfig | ResponseError> {
 		video_id = urlid(video_id, 'youtube.com/', 'playlist?list=', 'watch?v=', /&.+/);
 		const client = await get_sabr_client();
-		fetch_potoken(video_id).catch(catch_error_log);
+		fetch_potoken_bytes(video_id).catch(catch_error_log);
 
 		const player_response = await make_player_request(client, video_id);
 		const playability_status = player_response.playability_status;
