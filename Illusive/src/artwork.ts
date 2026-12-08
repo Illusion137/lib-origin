@@ -8,6 +8,7 @@ export const illusi_icons_icon_map: unknown[] = [];
 export function resolved_artwork(artwork?: Artwork | null): ImageArtwork {
 	switch (get_native_platform()) {
 		case 'WEB':
+		case 'ELECTRON_RENDERER':
 		case 'NODE':
 		case 'REACT_NATIVE': {
 			if (artwork === undefined || artwork === null) return reinterpret_cast<ImageArtwork>(illusi_icons_icon_map[Illusive.illusi_dark_icon_index]);

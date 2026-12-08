@@ -50,7 +50,7 @@ async function try_chrome_cookies_secure(host_names: string[], profile: string):
 	try {
 		const cookie_map: Record<string, CookieJar> = {};
 		for (const host_name of host_names) {
-			cookie_map[host_name] = CookieJar.fromString(await chrome_cookies_secure.getCookiesPromised(host_name, 'header', profile));
+			cookie_map[host_name] = CookieJar.fromString(await chrome_cookies_secure.getCookiesPromised(`https://${host_name.replace(/^\./, '')}/`, 'header', profile));
 		}
 		return cookie_map;
 	} catch (e) {

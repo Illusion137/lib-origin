@@ -17,7 +17,8 @@
     "postinstall": "patch-package && husky",
     "fix:win-dpapi": "node node_modules/win-dpapi/scripts/fix_win_dpapi.js",
     "prepare": "node scripts/prepare_origin.js",
-    "verify": "sh ./scripts/verify.sh"
+    "verify": "sh ./scripts/verify.sh",
+    "build:canvas_quiz": "node node_modules/esbuild/bin/esbuild tools/canvas_quiz_bank.ts --bundle --platform=node --format=cjs --target=node22 --minify-syntax --legal-comments=none --outfile=dist/canvas_quiz.js --log-level=error --external:react-native --external:expo-file-system* --external:react-native-quick-base64"
   },
   "cmake-js": {
     "runtime": "node",
@@ -33,6 +34,7 @@
     "@types/node": "^25.0.3",
     "@types/path-browserify": "^1.0.3",
     "@types/request": "^2.48.12",
+    "@types/sql.js": "^1.16.1",
     "@types/xml2js": "^0.4.14",
     "@typescript/native-preview": "^7.0.0-dev.20251228.1",
     "babel-plugin-transform-import-meta": "^2.3.3",
@@ -149,6 +151,7 @@
     "readable-stream": "^1.0.33",
     "request": "^2.88.2",
     "sharp": "^0.34.3",
+    "sql.js": "^1.17.0",
     "stream-browserify": "^1.0.0",
     "text-encoding-polyfill": "^0.6.7",
     "timers-browserify": "^1.4.2",

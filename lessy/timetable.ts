@@ -17,6 +17,8 @@ export namespace Timetable {
     };
 
     let cached: { feed: Promise<Feed>; fetched_at: number } | undefined;
+    let loaded: Feed | undefined; // the last feed fetched
+    const loaded_days = new Map<number, Record<string, number[]>>();
 
     function parse_csv(text: string): Record<string, string>[] {
         const rows: string[][] = [];
@@ -54,10 +56,18 @@ export namespace Timetable {
         const table = (name: string) => files[name] !== undefined ? parse_csv(strFromU8(files[name])) : [];
 
         const trips = new Map(table('trips.txt').filter(trip => ROUTE_IDS.has(trip.route_id)).map(trip => [trip.trip_id, trip.service_id]));
+        const stop_times = table('stop_times.txt').filter(stop_time => trips.has(stop_time.trip_id));
+        // A trip's last stop is where it ends, not a departure (the Downtown Connection Center both ends one lap and
+        // starts the next).
+        const last_sequence = new Map<string, number>();
+        for (const stop_time of stop_times) {
+            last_sequence.set(stop_time.trip_id, Math.max(last_sequence.get(stop_time.trip_id) ?? -Infinity, Number(stop_time.stop_sequence)));
+        }
         const departures = new Map<string, Map<string, number[]>>();
-        for (const stop_time of table('stop_times.txt')) {
-            const service_id = trips.get(stop_time.trip_id);
-            if (service_id === undefined || stop_time.timepoint !== '1' || stop_time.departure_time === '') continue;
+        for (const stop_time of stop_times) {
+            const service_id = trips.get(stop_time.trip_id)!;
+            if (stop_time.timepoint !== '1' || stop_time.departure_time === '') continue;
+            if (Number(stop_time.stop_sequence) === last_sequence.get(stop_time.trip_id)) continue;
             const by_stop = departures.get(service_id) ?? new Map<string, number[]>();
             const times = by_stop.get(stop_time.stop_id) ?? [];
             times.push(minutes_of(stop_time.departure_time));
@@ -71,7 +81,10 @@ export namespace Timetable {
         if (cached === undefined || Date.now() - cached.fetched_at > FEED_TTL_MS) {
             const feed = fetch_feed();
             cached = { feed, fetched_at: Date.now() };
-            feed.catch(() => cached = undefined);
+            feed.then(fetched => {
+                loaded = fetched;
+                loaded_days.clear();
+            }, () => cached = undefined);
         }
         return cached.feed;
     }
@@ -94,12 +107,23 @@ export namespace Timetable {
     // Scheduled timepoint departures (epoch ms, ascending) on timestamp's Arizona service day, keyed by Lessy stop
     // key. Empty if the schedule can't be fetched.
     export async function timepoints(timestamp: Date): Promise<Record<string, number[]>> {
-        let loaded: Feed;
         try {
-            loaded = await feed();
+            return timepoints_of(await feed(), timestamp);
         } catch {
             return {};
         }
+    }
+
+    // The same from the feed already fetched (empty until timepoints() has loaded one), for replaying history
+    // synchronously.
+    export function loaded_timepoints(timestamp: Date): Record<string, number[]> {
+        if (loaded === undefined) return {};
+        const day = Math.floor((timestamp.getTime() + ARIZONA_OFFSET_MS) / DAY_MS);
+        if (!loaded_days.has(day)) loaded_days.set(day, timepoints_of(loaded, timestamp));
+        return loaded_days.get(day)!;
+    }
+
+    function timepoints_of(loaded: Feed, timestamp: Date) {
         const local_midnight = Math.floor((timestamp.getTime() + ARIZONA_OFFSET_MS) / DAY_MS) * DAY_MS - ARIZONA_OFFSET_MS;
         const result: Record<string, number[]> = {};
         for (const service_id of active_services(loaded, timestamp)) {

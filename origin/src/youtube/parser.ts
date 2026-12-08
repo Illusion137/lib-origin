@@ -57,8 +57,12 @@ export interface YTArtistResult {
 	similar_artists_continuation: string | null;
 }
 
-function thumbs(list?: Misc.Thumbnail[]): YTThumbnail[] {
-	return (list ?? []).map(t => ({ url: t.url, width: t.width, height: t.height }));
+/** YouTube serves some thumbnails (channel avatars) protocol-relative (`//yt3.googleusercontent.com/...`) */
+export function absolute_url(url: string): string {
+	return url.startsWith('//') ? `https:${url}` : url;
+}
+export function thumbs(list?: Misc.Thumbnail[]): YTThumbnail[] {
+	return (list ?? []).map(t => ({ url: absolute_url(t.url), width: t.width, height: t.height }));
 }
 function author_named(author?: Misc.Author): YTNamed {
 	return { name: author?.name ?? '', channel_id: author?.id || undefined };
@@ -315,6 +319,13 @@ function album_type_of(item_type?: string): YTMAlbumType {
 	}
 }
 
+function release_type_of(item_type: string | undefined, label: Misc.Text | undefined): YTMAlbumType {
+	const type = album_type_of(item_type);
+	if (type !== 'ALBUM') return type;
+	const named = album_type_of(label?.toString().split('•')[0]?.trim());
+	return named === 'SINGLE' || named === 'EP' ? named : type;
+}
+
 function run_browse_id(run: Misc.TextRun | Misc.EmojiRun): string | undefined {
 	return 'endpoint' in run ? (run.endpoint?.payload as { browseId?: string } | undefined)?.browseId : undefined;
 }
@@ -407,7 +418,7 @@ export function parse_ytm_album(item: YTNodes.MusicResponsiveListItem): YTMAlbum
 		thumbnails: thumbs(item.thumbnails),
 		explicit: has_explicit(item.badges),
 		year: item.year,
-		album_type: album_type_of(item.item_type)
+		album_type: release_type_of(item.item_type, item.flex_columns[1]?.title)
 	};
 }
 export function parse_ytm_artist(item: YTNodes.MusicResponsiveListItem): YTMArtist {
@@ -426,7 +437,7 @@ export function parse_ytm_two_row_album(item: YTNodes.MusicTwoRowItem): YTMAlbum
 		thumbnails: thumbs(item.thumbnail),
 		explicit: has_explicit(item.badges?.array?.() ?? undefined),
 		year: item.year,
-		album_type: album_type_of(item.item_type)
+		album_type: release_type_of(item.item_type, item.subtitle)
 	};
 }
 export function parse_ytm_two_row_video(item: YTNodes.MusicTwoRowItem): YTMTrack {

@@ -1,12 +1,12 @@
 import type { WebPoSignalOutput } from 'bgutils-js/shared-types';
 import { WebPoMinter } from 'bgutils-js/webpo';
 import type { Innertube, Types } from 'youtubei.js';
-import { generror } from '@common/utils/error_util';
+import { generror, generror_catch } from '@common/utils/error_util';
 import type { PromiseResult } from '@common/types';
 import { TimedCacheValue } from '@common/types';
 import { milliseconds_of } from '@common/utils/util';
 import { block_fetch_item, delete_block_fetch_item, get_block_fetch_item } from '@common/utils/timed_util';
-import { buildURL, getHeaders } from 'bgutils-js/utils';
+import { base64ToU8, buildURL, getHeaders, u8ToBase64 } from 'bgutils-js/utils';
 import type { BotGuardWebPo } from '@native/botguard_solver/botguard_solver.base';
 import { load_native_botguard } from '@native/botguard_solver/botguard_solver';
 
@@ -69,11 +69,139 @@ export namespace PoToken {
 		return token_integrity_data;
 	}
 
+	export interface MinterDiagnostics {
+		created_at: number;
+		integrity_token: string;
+		estimated_ttl_secs: number;
+		mint_refresh_threshold?: number;
+		has_websafe_fallback: boolean;
+		event_id?: string;
+		global_name: string;
+		interpreter_hash: string;
+		interpreter_url?: string;
+		botguard_response_length: number;
+		ytcfg?: Record<string, unknown>;
+	}
+	export interface MintRecord {
+		content_binding: string;
+		po_token: string;
+		minted_at: number;
+		precheck_error?: string;
+		minter?: MinterDiagnostics;
+	}
+	export type Event
+		= | { type: 'minter_created'; minter: MinterDiagnostics }
+			| { type: 'minter_failed'; error: string }
+			| { type: 'minted'; record: MintRecord }
+			| { type: 'mint_failed'; content_binding: string; error: string }
+			| { type: 'rejected'; content_binding: string; attempt: number; record?: MintRecord };
+
+	const listeners = new Set<(event: Event) => void>();
+	export function observe(listener: (event: Event) => void): () => void {
+		listeners.add(listener);
+		return () => { listeners.delete(listener); };
+	}
+	function emit(event: Event) {
+		for (const listener of listeners) listener(event);
+	}
+
+	const MAX_MINT_RECORDS = 50;
+	const mint_records = new Map<string, MintRecord>();
+	let current_minter: MinterDiagnostics | undefined;
+
+	export function minter_diagnostics(): MinterDiagnostics | undefined {
+		return current_minter;
+	}
+	export function last_mint(content_binding: string): MintRecord | undefined {
+		return mint_records.get(content_binding);
+	}
+	export function report_rejection(content_binding: string, attempt: number) {
+		emit({ type: 'rejected', content_binding, attempt, record: mint_records.get(content_binding) });
+	}
+
+	const PO_TOKEN_FIELD = 6;
+	const REJECTED_BYTES_FIELDS = new Set([1, 2, 4, 5, 7, 8]);
+	const OUTER_KEY_LENGTH = 8;
+	interface ProtoField { field: number; wire: number; data?: Uint8Array }
+
+	function read_varint(bytes: Uint8Array, offset: number): [number, number] | undefined {
+		let value = 0;
+		for (let shift = 0; offset < bytes.length && shift < 35; shift += 7) {
+			const byte = bytes[offset++];
+			value += (byte & 0x7f) * 2 ** shift;
+			if ((byte & 0x80) === 0) return [value, offset];
+		}
+		return undefined;
+	}
+
+	function parse_fields(bytes: Uint8Array): ProtoField[] | string {
+		const fields: ProtoField[] = [];
+		let offset = 0;
+		while (offset < bytes.length) {
+			const tag = read_varint(bytes, offset);
+			if (tag === undefined) return 'truncated tag';
+			const field = Math.floor(tag[0] / 8), wire = tag[0] % 8;
+			if (field === 0) return 'field 0';
+			offset = tag[1];
+			if (wire === 0) {
+				const value = read_varint(bytes, offset);
+				if (value === undefined) return `truncated varint in field ${field}`;
+				offset = value[1];
+				fields.push({ field, wire });
+			} else if (wire === 2) {
+				const length = read_varint(bytes, offset);
+				if (length === undefined || length[1] + length[0] > bytes.length) return `truncated bytes in field ${field}`;
+				fields.push({ field, wire, data: bytes.subarray(length[1], length[1] + length[0]) });
+				offset = length[1] + length[0];
+			} else if (wire === 1 || wire === 5) {
+				offset += wire === 1 ? 8 : 4;
+				if (offset > bytes.length) return `truncated fixed in field ${field}`;
+				fields.push({ field, wire });
+			} else return `invalid wire type ${wire} in field ${field}`;
+		}
+		return fields;
+	}
+
+	export function inspect(po_token: string | Uint8Array, content_binding: string): string | undefined {
+		if (typeof po_token === 'string' && !/^[A-Za-z0-9+/_-]+={0,2}$/.test(po_token)) return 'invalid base64';
+		const bytes = typeof po_token === 'string' ? base64ToU8(po_token) : po_token;
+
+		const fields = parse_fields(bytes);
+		if (typeof fields === 'string') return `protobuf: ${fields}`;
+
+		const rejected = fields.find(f => f.wire === 2 && REJECTED_BYTES_FIELDS.has(f.field));
+		if (rejected) return rejected.field === 4 ? 'cold start token' : `bytes field ${rejected.field} present`;
+
+		const payload = fields.filter(f => f.wire === 2 && f.field === PO_TOKEN_FIELD).at(-1)?.data;
+		if (payload === undefined) return 'no field 6';
+		if (payload.length < OUTER_KEY_LENGTH + 2) return 'field 6 too short';
+
+		const it_length = ((payload[8] ^ payload[0]) << 8) | (payload[9] ^ payload[1]);
+		const expected_length = OUTER_KEY_LENGTH + 2 + it_length + 2 + new TextEncoder().encode(content_binding).length;
+		if (payload.length !== expected_length) return `field 6 length ${payload.length} != expected ${expected_length} (integrity token ${it_length}B)`;
+		return undefined;
+	}
+
+	function record_mint(content_binding: string, po_token: string, bytes: Uint8Array): MintRecord {
+		const record: MintRecord = { content_binding, po_token, minted_at: Date.now(), precheck_error: inspect(bytes, content_binding), minter: current_minter };
+		mint_records.delete(content_binding);
+		mint_records.set(content_binding, record);
+		if (mint_records.size > MAX_MINT_RECORDS) mint_records.delete(mint_records.keys().next().value!);
+		emit({ type: 'minted', record });
+		return record;
+	}
+
 	const global_minter_cache: TimedCacheValue<WebPoMinter> = new TimedCacheValue<WebPoMinter>();
 	async function create_minter(botguard_manager: BotGuardManager): PromiseResult<WebPoMinter> {
 		const cache_result = global_minter_cache.get();
-		if (cache_result !== undefined) cache_result;
+		if (cache_result !== undefined) return cache_result;
 
+		const result = await build_minter(botguard_manager);
+		if ('error' in result) emit({ type: 'minter_failed', error: result.error.message });
+		return result;
+	}
+
+	async function build_minter(botguard_manager: BotGuardManager): PromiseResult<WebPoMinter> {
 		const web_po_signal_output: WebPoSignalOutput = [];
 
 		const botguard_response = await botguard_manager.run<BotGuardWebPo>(await load_native_botguard(), {
@@ -81,12 +209,32 @@ export namespace PoToken {
 			atn_page_url: 'https://www.youtube.com',
 			engagement_type: 'ENGAGEMENT_TYPE_UNKNOWN',
 			ids: []
-		});
+		}).catch((error: unknown) => generror_catch(error, 'BotGuard challenge failed', 'LOW'));
+		if ('error' in botguard_response) return botguard_response;
 
 		const token_integrity_data = await genit_token_integrity_data(botguard_response.web_response);
 		if ('error' in token_integrity_data) return token_integrity_data;
 
-		const web_po_minter = await WebPoMinter.create(token_integrity_data, web_po_signal_output);
+		const web_po_minter = await WebPoMinter.create(token_integrity_data, web_po_signal_output)
+			.catch((error: unknown) => generror_catch(error, 'Could not create WebPoMinter', 'LOW', { token_integrity_data }));
+		if ('error' in web_po_minter) return web_po_minter;
+
+		const bg_challenge = botguard_response.challenge.bg_challenge;
+		const event_id = bg_challenge.ytcfg?.EVENT_ID;
+		current_minter = {
+			created_at: Date.now(),
+			integrity_token: token_integrity_data.integrityToken ?? '',
+			estimated_ttl_secs: token_integrity_data.estimatedTtlSecs,
+			mint_refresh_threshold: token_integrity_data.mintRefreshThreshold,
+			has_websafe_fallback: token_integrity_data.websafeFallbackToken !== undefined,
+			event_id: typeof event_id === 'string' ? event_id : undefined,
+			global_name: bg_challenge.global_name,
+			interpreter_hash: bg_challenge.interpreter_hash,
+			interpreter_url: bg_challenge.interpreter_url.private_do_not_access_or_else_trusted_resource_url_wrapped_value,
+			botguard_response_length: botguard_response.web_response.length,
+			ytcfg: bg_challenge.ytcfg
+		};
+		emit({ type: 'minter_created', minter: current_minter });
 
 		global_minter_cache.set_with_lifespan(web_po_minter, milliseconds_of({ seconds: token_integrity_data.estimatedTtlSecs }));
 		return web_po_minter;
@@ -98,23 +246,33 @@ export namespace PoToken {
 		return await block_fetch_item(KEY, async () => await create_minter(botguard_manager));
 	}
 
-	export async function generate_potoken(botguard_manager: BotGuardManager, content_binding: string): PromiseResult<PoTokenResult> {
-		content_binding ??= '';
+	async function mint(botguard_manager: BotGuardManager, content_binding: string): PromiseResult<MintRecord & { bytes: Uint8Array }> {
 		const web_po_minter = await fetch_minter(botguard_manager);
-		if ('error' in web_po_minter) return web_po_minter;
-		const po_token = await web_po_minter.mintAsWebsafeString(content_binding);
+		if ('error' in web_po_minter) {
+			emit({ type: 'mint_failed', content_binding, error: web_po_minter.error.message });
+			return web_po_minter;
+		}
+		const bytes = await web_po_minter.mint(content_binding)
+			.catch((error: unknown) => generror_catch(error, 'PoToken mint failed', 'LOW', { content_binding }));
+		if ('error' in bytes) {
+			emit({ type: 'mint_failed', content_binding, error: bytes.error.message });
+			return bytes;
+		}
+		return { ...record_mint(content_binding, u8ToBase64(bytes, true), bytes), bytes };
+	}
 
+	export async function generate_potoken(botguard_manager: BotGuardManager, content_binding: string): PromiseResult<PoTokenResult> {
+		const result = await mint(botguard_manager, content_binding ?? '');
+		if ('error' in result) return result;
 		return {
-			po_token,
-			identifier: content_binding
+			po_token: result.po_token,
+			identifier: result.content_binding
 		};
 	}
-	export async function generate_potoken_bytes(botguard_manager: BotGuardManager, content_binding: string) {
-		content_binding ??= '';
-		const web_po_minter = await fetch_minter(botguard_manager);
-		if ('error' in web_po_minter) return web_po_minter;
-		const po_token = await web_po_minter.mint(content_binding);
-		return po_token;
+	export async function generate_potoken_bytes(botguard_manager: BotGuardManager, content_binding: string): PromiseResult<Uint8Array> {
+		const result = await mint(botguard_manager, content_binding ?? '');
+		if ('error' in result) return result;
+		return result.bytes;
 	}
 
 }

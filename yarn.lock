@@ -3562,6 +3562,11 @@
   resolved "https://registry.yarnpkg.com/@types/deep-eql/-/deep-eql-4.0.2.tgz#334311971d3a07121e7eb91b684a605e7eea9cbd"
   integrity sha512-c9h9dVVMigMPc4bwTvC5dxqtqJZwQPePsWjPlpSOnojbor6pGqdk541lfA7AqFQr5pB1BRdq0juY9db81BwyFw==
 
+"@types/emscripten@*":
+  version "1.41.6"
+  resolved "https://registry.yarnpkg.com/@types/emscripten/-/emscripten-1.41.6.tgz#0d852a4c29fc2c035ed9232f00135717f1a920f1"
+  integrity sha512-uN+9i8bFT5CUcZfyIEYDrSueACEyKGbUs5kC/72DGlZZoinh84sJfVV0i8UOJD1asdzkvLPBRrKs41kZ8MdEXg==
+
 "@types/estree@1.0.8", "@types/estree@^1.0.0", "@types/estree@^1.0.6":
   version "1.0.8"
   resolved "https://registry.yarnpkg.com/@types/estree/-/estree-1.0.8.tgz#958b91c991b1867ced318bedea0e215ee050726e"
@@ -3688,6 +3693,14 @@
   integrity sha512-8mam4H1NHLtu7nmtalF7eyBH14QyOASmcxHhSfEoRyr0nP/YdoesEtU+uSRvMe96TW/HPTtkoKqQLl53N7UXMQ==
   dependencies:
     "@types/http-errors" "*"
+    "@types/node" "*"
+
+"@types/sql.js@^1.16.1":
+  version "1.16.1"
+  resolved "https://registry.yarnpkg.com/@types/sql.js/-/sql.js-1.16.1.tgz#4d8f845f9bf87c914b44313f4a9ec26fcd95b38c"
+  integrity sha512-HiSyYuJLkt+CINX+0wSLVgmwhLfwJQY8h9sxwJjb42E9/Vj1ssrdmn4BZRIqJEZPXWizy3YtUoiNsZysduBlzA==
+  dependencies:
+    "@types/emscripten" "*"
     "@types/node" "*"
 
 "@types/stack-utils@^2.0.0":
@@ -9470,8 +9483,8 @@ react-native-crypto@^2.2.0:
     randomfill "^1.0.3"
 
 "react-native-everything-player@https://github.com/Illusion137/everything-player":
-  version "0.2.2"
-  resolved "https://github.com/Illusion137/everything-player#5b19b0adf33e614ab26701ae6ca2975adf92c1ec"
+  version "0.3.2"
+  resolved "https://github.com/Illusion137/everything-player#1b6be563483bac6cab338f790c26e63f321f34db"
   dependencies:
     "@bufbuild/protobuf" "^2.16.0"
     shaka-player "^5.3.1"
@@ -10470,6 +10483,11 @@ sprintf-js@~1.0.2:
   version "1.0.3"
   resolved "https://registry.yarnpkg.com/sprintf-js/-/sprintf-js-1.0.3.tgz#04e6926f662895354f3dd015203633b857297e2c"
   integrity sha512-D9cPgkvLlV3t3IzL0D0YLvGA9Ahk4PcvVwUbN0dSGr1aP0Nrt4AEnTUbuGvquEC0mA64Gqt1fzirlRs5ibXx8g==
+
+sql.js@^1.17.0:
+  version "1.17.0"
+  resolved "https://registry.yarnpkg.com/sql.js/-/sql.js-1.17.0.tgz#35abd41694e3e5688f729bf9ae5671dacc0f95c7"
+  integrity sha512-HNdo5+2eSTEm7iLcfXUd2mjZX3Oe+5mJ0uDgIpirS7gSLHhZIw9kWDWxNcDVeFGEIBxJlkgo525g0CZJoH8GgA==
 
 sqlite3@5.1.7:
   version "5.1.7"

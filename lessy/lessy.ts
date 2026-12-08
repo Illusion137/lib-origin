@@ -54,6 +54,7 @@ export namespace Lessy {
 
     const ARIZONA_OFFSET_MS = -7 * 60 * 60 * 1000;
     const LOOP_CLOSURE_M = 50;
+    const MIN_LOOP_M = 1000;
     const LUMBERJACK_ROUTE_IDS = new Set(BusGenius.NAU_LUMBERJACK_ROUTE.map(Number));
 
     export function key(item: { id: string, source: Source }) {
@@ -176,10 +177,19 @@ export namespace Lessy {
         }
         return steps;
     }
+    // BusGenius draws some loops past their start, retracing the first stretch again (route 477 comes back to its first
+    // point at 5.6 km and then repeats the next 600 m). Cut the path where it first returns to its start.
+    function close_loop(path: LatLon[]): { path: LatLon[]; loop: boolean } {
+        let travelled = 0;
+        for (let i = 1; i < path.length; i++) {
+            travelled += distance_m(path[i - 1], path[i]);
+            if (travelled > MIN_LOOP_M && distance_m(path[i], path[0]) <= LOOP_CLOSURE_M) return { path: path.slice(0, i + 1), loop: true };
+        }
+        return { path, loop: false };
+    }
     function busgenius_route_to_lessy_route(route: BusGeniusRoute, stops: BusGeniusStop[]): Route {
         const route_stops = stops.filter(stop => stop.route_id === route.id);
-        const drawn = route.path.map(([lat, lon]) => ({ lat, lon }));
-        const loop = distance_m(drawn[0], drawn[drawn.length - 1]) <= LOOP_CLOSURE_M;
+        const { path: drawn, loop } = close_loop(route.path.map(([lat, lon]) => ({ lat, lon })));
         const forward = make_route(String(route.id), 'busgenius', drawn, loop, {});
         const reversed = make_route(String(route.id), 'busgenius', [...drawn].reverse(), loop, {});
         const forward_distances = stop_path_distances(forward, route_stops);

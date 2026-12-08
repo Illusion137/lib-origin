@@ -29,5 +29,6 @@ import { LRCLib } from './lrclib/lrclib';
 import { Elscione } from '@origin/elscione/elscione';
 import { MountainLine } from './mountain_line/mountain_line';
 import { BusGenius } from './busgenius/busgenius';
+import { Canvas } from './canvas/canvas';
 
-export { Proxy, Musi, ProIP, YouTube, YouTubeDL, YouTubeMusic, YouTubeStudio, Spotify, AmazonMusic, SoundCloud, SoundCloudDL, AppleMusic, Genius, ITunes, Google, BandLab, Illusi, LRCLib, BiniLyrics, KuGou, LRCRed, QQMusic, Unison, Audiomack, AudiomackDL, Deezer, Pandora, Tidal, Elscione, MountainLine, BusGenius };
+export { Proxy, Musi, ProIP, YouTube, YouTubeDL, YouTubeMusic, YouTubeStudio, Spotify, AmazonMusic, SoundCloud, SoundCloudDL, AppleMusic, Genius, ITunes, Google, BandLab, Illusi, LRCLib, BiniLyrics, KuGou, LRCRed, QQMusic, Unison, Audiomack, AudiomackDL, Deezer, Pandora, Tidal, Elscione, MountainLine, BusGenius, Canvas };

@@ -30,3 +30,5 @@ nodejs-assets/*.sh
 SillyTest
 nodejs-assets/nodejs-project/sample-main.js
 nodejs-assets/nodejs-project/sample-package.json
+dist/
+_metadata

@@ -1,31 +1,18 @@
 import type { VoiceSynth } from '@native/voice_synth/voice_synth.base';
-import { get_native_platform } from '@native/native_mode';
+import { define_native_module } from '@native/native_module';
 
 // Install more voices for windows with https://github.com/gexgd0419/NaturalVoiceSAPIAdapter
-let voice_synth_instance: VoiceSynth;
+const voice_synth_module = define_native_module<VoiceSynth>('voice_synth/VoiceSynth', {
+	WEB: null,
+	NODE: async () => (await import('./voice_synth.node.ts')).node_voice_synth,
+	REACT_NATIVE: async () => (await import('./voice_synth.mobile.ts')).mobile_voice_synth,
+	ELECTRON_RENDERER: async () => await (await import('../electron/electron_renderer.ts')).load_electron_native<VoiceSynth>('voice_synth', { sync: ['set_engine'] })
+});
 
 export async function load_native_voice_synth(): Promise<VoiceSynth> {
-	if (voice_synth_instance) return voice_synth_instance;
-	switch (get_native_platform()) {
-		case 'WEB':
-			console.error('Web Native VoiceSynth is NOT implemented');
-			break;
-		case 'NODE':
-			try {
-				voice_synth_instance = (await import('./voice_synth.node.ts')).node_voice_synth;
-			} catch (e) { console.error(e); }
-			break;
-		case 'REACT_NATIVE':
-			try {
-				voice_synth_instance = (await import('./voice_synth.mobile.ts')).mobile_voice_synth;
-			} catch (e) { console.error(e); }
-			break;
-	}
-	return voice_synth_instance;
+	return await voice_synth_module.load();
 }
 
 export function voice_synth(): VoiceSynth {
-	if (voice_synth_instance) return voice_synth_instance;
-	console.error(new Error('Native Module [voice_synth/VoiceSynth] is NOT loaded'));
-	return voice_synth_instance;
+	return voice_synth_module.get();
 }

@@ -1,30 +1,17 @@
 import type { Network } from '@native/network/network.base';
-import { get_native_platform } from '@native/native_mode';
+import { define_native_module } from '@native/native_module';
 
-let network_instance: Network;
+const network_module = define_native_module<Network>('network/Network', {
+	WEB: async () => (await import('./network.web.ts')).web_network,
+	NODE: async () => (await import('./network.node.ts')).node_network,
+	REACT_NATIVE: async () => (await import('./network.mobile.ts')).mobile_network,
+	ELECTRON_RENDERER: async () => (await import('./network.web.ts')).web_network
+});
 
 export async function load_native_network(): Promise<Network> {
-	if (network_instance) return network_instance;
-	switch (get_native_platform()) {
-		case 'WEB':
-			console.error('Web Native Network is NOT implemented');
-			break;
-		case 'NODE':
-			try {
-				network_instance = (await import('./network.node.ts')).node_network;
-			} catch (e) { console.error(e); }
-			break;
-		case 'REACT_NATIVE':
-			try {
-				network_instance = (await import('./network.mobile.ts')).mobile_network;
-			} catch (e) { console.error(e); }
-			break;
-	}
-	return network_instance;
+	return await network_module.load();
 }
 
 export function network(): Network {
-	if (network_instance) return network_instance;
-	console.error(new Error('Native Module [network/Network] is NOT loaded'));
-	return network_instance;
+	return network_module.get();
 }

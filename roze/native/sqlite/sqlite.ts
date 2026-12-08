@@ -1,30 +1,17 @@
 import type { SQLiteModule } from '@native/sqlite/sqlite.base';
-import { get_native_platform } from '@native/native_mode';
+import { define_native_module } from '@native/native_module';
 
-let sqlite_instance: SQLiteModule;
+const sqlite_module = define_native_module<SQLiteModule>('sqlite/SQLiteModule', {
+	WEB: async () => await (await import('./sqlite.web.ts')).create_web_sqlite(),
+	NODE: async () => (await import('./sqlite.node.ts')).node_sqlite,
+	REACT_NATIVE: async () => (await import('./sqlite.mobile.ts')).mobile_sqlite,
+	ELECTRON_RENDERER: async () => await (await import('./sqlite.electron.ts')).create_electron_sqlite()
+});
 
 export async function load_native_sqlite(): Promise<SQLiteModule> {
-	if (sqlite_instance) return sqlite_instance;
-	switch (get_native_platform()) {
-		case 'WEB':
-			console.error('Web Native SQLiteModule is NOT implemented');
-			break;
-		case 'NODE':
-			try {
-				sqlite_instance = (await import('./sqlite.node.ts')).node_sqlite;
-			} catch (e) { console.error(e); }
-			break;
-		case 'REACT_NATIVE':
-			try {
-				sqlite_instance = (await import('./sqlite.mobile.ts')).mobile_sqlite;
-			} catch (e) { console.error(e); }
-			break;
-	}
-	return sqlite_instance;
+	return await sqlite_module.load();
 }
 
 export function sqlite(): SQLiteModule {
-	if (sqlite_instance) return sqlite_instance;
-	console.error(new Error('Native Module [sqlite/SQLiteModule] is NOT loaded'));
-	return sqlite_instance;
+	return sqlite_module.get();
 }

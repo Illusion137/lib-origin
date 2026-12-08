@@ -6,34 +6,22 @@ const native_iname = "Zip";
 
 const base_path = "./roze/native/";
 
-const import_ts_contents = `import { get_native_platform } from "@native/native_mode";
-import type { ${native_iname} } from "@native/${native_name}/${native_name}.base";
+const import_ts_contents = `import type { ${native_iname} } from "@native/${native_name}/${native_name}.base";
+import { define_native_module } from "@native/native_module";
 
-let ${native_name}_instance: ${native_iname};
+const ${native_name}_module = define_native_module<${native_iname}>("${native_name}/${native_iname}", {
+	WEB: null,
+	NODE: async () => (await import("./${native_name}.node.ts")).node_${native_name},
+	REACT_NATIVE: async () => (await import("./${native_name}.mobile.ts")).mobile_${native_name},
+	ELECTRON_RENDERER: async () => await (await import("../electron/electron_renderer.ts")).load_electron_native<${native_iname}>("${native_name}")
+});
 
-export async function load_native_${native_name}(): Promise<${native_iname}>{
-	if (${native_name}_instance) return ${native_name}_instance;
-	switch (get_native_platform()) {
-		case "WEB":
-			console.error("Web Native ${native_iname} is NOT implemented");
-			break;
-		case "NODE":
-			try {
-				${native_name}_instance = (await import("./${native_name}.node.ts")).node_${native_name};
-			} catch (e) { console.error(e); }
-			break;
-		case "REACT_NATIVE":
-			try {
-				${native_name}_instance = (await import("./${native_name}.mobile.ts")).mobile_${native_name};
-			} catch (e) { console.error(e); }
-			break;
-	}
-	return ${native_name}_instance;
+export async function load_native_${native_name}(): Promise<${native_iname}> {
+	return await ${native_name}_module.load();
 }
+
 export function ${native_name}(): ${native_iname} {
-	if (${native_name}_instance) return ${native_name}_instance;
-    console.error(new Error("Native Module [${native_name}/${native_iname}] is NOT loaded"));
-	return ${native_name}_instance;
+	return ${native_name}_module.get();
 }
 `;
 

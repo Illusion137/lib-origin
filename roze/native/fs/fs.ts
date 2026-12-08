@@ -1,30 +1,17 @@
 import type { FileSystem } from '@native/fs/fs.base';
-import { get_native_platform } from '@native/native_mode';
+import { define_native_module } from '@native/native_module';
 
-let fs_instance: FileSystem;
+const fs_module = define_native_module<FileSystem>('fs/FileSystem', {
+	WEB: null,
+	NODE: async () => (await import('./fs.node.ts')).node_fs,
+	REACT_NATIVE: async () => (await import('./fs.mobile.ts')).mobile_fs,
+	ELECTRON_RENDERER: async () => await (await import('./fs.electron.ts')).create_electron_fs()
+});
 
 export async function load_native_fs(): Promise<FileSystem> {
-	if (fs_instance) return fs_instance;
-	switch (get_native_platform()) {
-		case 'WEB':
-			console.error('Web Native FileSystem is NOT implemented');
-			break;
-		case 'NODE':
-			try {
-				fs_instance = (await import('./fs.node.ts')).node_fs;
-			} catch (e) { console.error(e); }
-			break;
-		case 'REACT_NATIVE':
-			try {
-				fs_instance = (await import('./fs.mobile.ts')).mobile_fs;
-			} catch (e) { console.error(e); }
-			break;
-	}
-	return fs_instance;
+	return await fs_module.load();
 }
 
 export function fs(): FileSystem {
-	if (fs_instance) return fs_instance;
-	console.error(new Error('Native Module [fs/FileSystem] is NOT loaded'));
-	return fs_instance;
+	return fs_module.get();
 }

@@ -1,0 +1,35 @@
+{
+	"manifest_version": 3,
+	"name": "iext",
+	"version": "1.0.0",
+	"description": "Lets illusi.sumii.me make cross-origin requests without CORS restrictions.",
+	"permissions": ["declarativeNetRequest"],
+	"host_permissions": ["<all_urls>"],
+	"background": {
+		"service_worker": "background.js"
+	},
+	"content_scripts": [
+		{
+			"matches": ["https://illusi.sumii.me/*"],
+			"js": ["inject.js"],
+			"run_at": "document_start",
+			"world": "MAIN",
+			"all_frames": false
+		},
+		{
+			"matches": ["https://illusi.sumii.me/*"],
+			"js": ["content.js"],
+			"run_at": "document_start",
+			"all_frames": false
+		}
+	],
+	"declarative_net_request": {
+		"rule_resources": [
+			{
+				"id": "cors",
+				"enabled": true,
+				"path": "rules.json"
+			}
+		]
+	}
+}
