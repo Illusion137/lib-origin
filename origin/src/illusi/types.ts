@@ -898,11 +898,28 @@ export interface ArtistRef {
 	id: IllusiId;
 	name: string;
 }
+/** One shape of an animated cover: an MP4 (H.264, no audio) at Illusi.Albums.animated_artwork_url(file_id) */
+export interface AnimatedArtworkFile {
+	file_id: string;
+	width: number | null;
+	height: number | null;
+}
+/** Apple Music's animated album cover, re-hosted by the server */
+export interface AnimatedArtwork {
+	/** 1:1, for album art and the player */
+	square: AnimatedArtworkFile | null;
+	/** 3:4 portrait, for a full-screen player */
+	tall: AnimatedArtworkFile | null;
+	/** Background color (hex, no `#`) to show while the video loads */
+	bg_color: string | null;
+}
 export interface AlbumRef {
 	id: IllusiId;
 	name: string;
 	album_type: AlbumType | null;
 	release_date: ISODateString | null;
+	/** Null when the album has none (yet) */
+	animated_artwork: AnimatedArtwork | null;
 }
 /** The caller's own library data for a track */
 export interface UserTrackOverlay {
@@ -936,6 +953,8 @@ export interface AlbumView extends Album, Redirected {
 	service_ids: ServiceIds;
 	thumbnails: Thumbnail[];
 	itunes: ITunesFields | null;
+	/** Null when the album has none (yet) */
+	animated_artwork: AnimatedArtwork | null;
 }
 export interface ArtistView extends Artist, Redirected {
 	service_ids: ServiceIds;

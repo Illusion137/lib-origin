@@ -561,6 +561,10 @@ export namespace Illusi {
 		export async function get(album_id: IllusiId) {
 			return call('GET /albums/:id', { params: { id: album_id } });
 		}
+		/** Public, like track artwork: a stored animated cover (AlbumView/AlbumRef `animated_artwork`); files never change */
+		export function animated_artwork_url(file_id: string): string {
+			return api_url(`/animated_artwork/${encodeURIComponent(file_id)}`);
+		}
 	}
 
 	export namespace Artists {
