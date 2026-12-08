@@ -148,6 +148,8 @@ function sanitize_headers(headers: HeadersInit | undefined): HeadersInit | undef
 
 export const ABORT_MESSAGE = '[ABORTED_ROZFETCH]';
 export default async function rozfetch<T = never>(input: string, init?: RoZFetchRequestInit): PromiseResult<RoZFetchResponse<T>> {
+	let timed_out = false;
+	let abort_timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		await load_native_fs();
 		const cache_key = rozfetch_cache_key(input, init);
@@ -160,7 +162,18 @@ export default async function rozfetch<T = never>(input: string, init?: RoZFetch
 			const pf = proxyfetch();
 			if (pf) transport = pf as typeof fetch;
 		}
-		const response = (await transport(input, { ...init, headers: sanitize_headers(init?.headers), signal: init?.abort_ms ? AbortSignal.timeout(init.abort_ms) : undefined })) as RoZFetchResponse<T>;
+		let signal = init?.signal ?? undefined;
+		if (init?.abort_ms) {
+			const controller = new AbortController();
+			init.signal?.addEventListener('abort', () => controller.abort());
+			abort_timer = setTimeout(() => {
+				timed_out = true;
+				controller.abort();
+			}, init.abort_ms);
+			signal = controller.signal;
+		}
+		const response = (await transport(input, { ...init, headers: sanitize_headers(init?.headers), signal })) as RoZFetchResponse<T>;
+		clearTimeout(abort_timer);
 		response.json = (async () => reinterpret_cast<PromiseResult<T>>(response.clone().json().catch(json_catch))) as RozFetchJSON<T>;
 		response.invalidate_cache = async () => invalidate_rozfetch_cache(init ?? {}, cache_key);
 		response.cache_timestamp = -1;
@@ -171,8 +184,9 @@ export default async function rozfetch<T = never>(input: string, init?: RoZFetch
 		if (!response.ok && init?.ignore_fail_request !== true) return err;
 		return response;
 	} catch (e: unknown) {
-		if (is_timeout_error(e)) {
-			const err = e as DOMException;
+		clearTimeout(abort_timer);
+		if (timed_out || is_timeout_error(e)) {
+			const err = e as Error;
 			const error: Error = new Error();
 			error.name = err.name;
 			error.message = ABORT_MESSAGE + err.message;

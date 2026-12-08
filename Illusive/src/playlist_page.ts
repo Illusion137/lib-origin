@@ -12,6 +12,7 @@ import { Constants } from './constants';
 import { album_fetch_opts } from './get_playlist';
 import { IllusiAccount } from './db/sync/illusi_account';
 import { IllusiViews } from './illusi_views';
+import { catch_log } from '@common/utils/error_util';
 
 export namespace PlaylistPage {
 	export interface PlaylistInitialData
@@ -20,8 +21,9 @@ export namespace PlaylistPage {
 		initial_tracks: Track[] | Promise<Track[]>; continuation: unknown; error?: ResponseError;
 	}
 
-	async function default_playlist_creator(): Promise<NamedUUID> {
-		const account = await IllusiAccount.cached_account();
+	function default_playlist_creator(): NamedUUID {
+		const account = IllusiAccount.known_account();
+		if (account === null && IllusiAccount.is_logged_in()) IllusiAccount.cached_account().catch(catch_log);
 		if (account !== null) return { name: account.username, uri: IllusiViews.user_uri(account.id) };
 		return { name: Constants.import_uri_id, uri: create_uri('illusi', Constants.import_uri_id) };
 	}
@@ -33,7 +35,7 @@ export namespace PlaylistPage {
 			playlist_data: {
 				uuid: gen_uuid(),
 				title: default_playlist_title,
-				creator: [await default_playlist_creator()],
+				creator: [default_playlist_creator()],
 				date: new Date().toISOString()
 			}
 		};
@@ -43,7 +45,7 @@ export namespace PlaylistPage {
 		const playlist_data = await SQLPlaylists.playlist_data(uuid, 'IGNORE');
 		if (playlist_data) {
 			return {
-				playlist_data: { ...playlist_data, creator: [await default_playlist_creator()] },
+				playlist_data: { ...playlist_data, creator: [default_playlist_creator()] },
 				initial_tracks: [],
 				continuation: null
 			};

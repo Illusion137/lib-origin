@@ -190,7 +190,13 @@ export async function speed_sample_unavailable_tracks(tracks: Track[], super_spe
 	await Promise.all(promises);
 }
 
+let sampling: Promise<void> | null = null;
 export async function sample() {
+	if (sampling !== null) return sampling;
+	sampling = sample_once().finally(() => { sampling = null; });
+	return sampling;
+}
+async function sample_once() {
 	if (!Prefs.get_pref('enable_sampler')) return;
 	if (Prefs.get_pref('expensive_wifi_only') && !await Wifi.wifi_connected()) return;
 	// const rand = random_of([false, true]);

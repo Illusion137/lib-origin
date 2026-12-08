@@ -35,6 +35,7 @@ export namespace Illusi {
 	export type IllusiError = ResponseError & { status?: number; code?: string; issues?: unknown; body?: unknown };
 
 	let config: Config = { base_url: '' };
+	const REQUEST_TIMEOUT_MS = 30_000;
 	let session: Session | null = null;
 
 	export function configure(opts: Partial<Config>) {
@@ -242,6 +243,7 @@ export namespace Illusi {
 		};
 		const response = await rozfetch<unknown>(`${api_url(path)}${query_string(input.query)}`, {
 			...config.fetch_opts,
+			abort_ms: config.fetch_opts?.abort_ms ?? (multipart ? undefined : REQUEST_TIMEOUT_MS),
 			method,
 			headers,
 			body: input.body === undefined ? undefined : multipart ? input.body as FormData : JSON.stringify(input.body),

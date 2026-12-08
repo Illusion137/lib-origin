@@ -123,6 +123,9 @@ export namespace IllusiAccount {
 		}
 		return result;
 	}
+	export function known_account(): AuthMe | null {
+		return is_logged_in() ? current_account : null;
+	}
 	/** The logged in account, fetched once per login; null when logged out or unreachable */
 	export async function cached_account(): Promise<AuthMe | null> {
 		if (!is_logged_in()) return null;

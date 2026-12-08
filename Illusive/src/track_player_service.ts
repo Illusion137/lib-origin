@@ -6,7 +6,6 @@ import type { ISOString, Track } from '@illusive/types';
 import { alert_trackplayer_error } from '@illusive/illusi/src/alert';
 import { handle_new_track_data } from '@illusive/downloader';
 import { artist_string } from '@illusive/illusive_utils';
-import { sample } from '@illusive/sampler';
 import { GLOBALS } from '@illusive/globals';
 import { SQLfs } from '@illusive/sql/sql_fs';
 import { SQLBackpack } from '@illusive/sql/sql_backpack';
@@ -377,8 +376,9 @@ export async function playback_service() {
 		if (track === undefined) return;
 		GLOBALS.global_var.playing_queue = [];
 		try {
+			// TODO investigate this later
+			// sample().catch(catch_log);
 			await SQLRecentlyPlayed.insert_recently_played_track(track);
-			await sample();
 			await save_past_queue();
 		} catch (error) { alert_trackplayer_error({ error: error as Error }); }
 	});

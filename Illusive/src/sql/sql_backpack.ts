@@ -53,7 +53,8 @@ export namespace SQLBackpack {
 		}
 		const service = unavailable_service(track);
 		if (!track.illusi_id || service === null || Illusi.get_session() === null) return;
-		const result = await RequestQueue.send('backpack_report', track.illusi_id, service);
-		if (result !== null && Illusi.is_error(result)) catch_log(result.error);
+		RequestQueue.send('backpack_report', track.illusi_id, service).then((result) => {
+			if (result !== null && Illusi.is_error(result)) catch_log(result.error);
+		}).catch(catch_log);
 	}
 }
