@@ -7,7 +7,10 @@ import { TimedCacheValue } from '@common/types';
 import { milliseconds_of } from '@common/utils/util';
 import { block_fetch_item, delete_block_fetch_item, get_block_fetch_item } from '@common/utils/timed_util';
 import { base64ToU8, buildURL, getHeaders, u8ToBase64 } from 'bgutils-js/utils';
-import type { BotGuardWebPo } from '@native/botguard_solver/botguard_solver.base';
+import { parse_protobuf_fields } from '@common/utils/protobuf_util';
+import type { WebPoCipher } from '@common/utils/webpo_cipher';
+import { WebPoCodec } from '@origin/youtube/webpo_codec';
+import type { BotGuardWebPo, BotGuardInnerData } from '@native/botguard_solver/botguard_solver.base';
 import { load_native_botguard } from '@native/botguard_solver/botguard_solver';
 
 const REQUEST_KEY = 'O43z0dpjhgX20SCx4KAo';
@@ -79,14 +82,25 @@ export namespace PoToken {
 		global_name: string;
 		interpreter_hash: string;
 		interpreter_url?: string;
+		program: string;
 		botguard_response_length: number;
 		ytcfg?: Record<string, unknown>;
+		inner_data?: BotGuardInnerData;
+		session_inner_cipher?: WebPoCipher;
+	}
+	export interface TokenDecodeInfo {
+		counter?: number;
+		identifier?: string;
+		identifier_matches?: boolean;
+		integrity_token_length: number;
+		integrity_token_matches?: boolean;
 	}
 	export interface MintRecord {
 		content_binding: string;
 		po_token: string;
 		minted_at: number;
 		precheck_error?: string;
+		decoded?: TokenDecodeInfo;
 		minter?: MinterDiagnostics;
 	}
 	export type Event
@@ -122,51 +136,12 @@ export namespace PoToken {
 	const PO_TOKEN_FIELD = 6;
 	const REJECTED_BYTES_FIELDS = new Set([1, 2, 4, 5, 7, 8]);
 	const OUTER_KEY_LENGTH = 8;
-	interface ProtoField { field: number; wire: number; data?: Uint8Array }
-
-	function read_varint(bytes: Uint8Array, offset: number): [number, number] | undefined {
-		let value = 0;
-		for (let shift = 0; offset < bytes.length && shift < 35; shift += 7) {
-			const byte = bytes[offset++];
-			value += (byte & 0x7f) * 2 ** shift;
-			if ((byte & 0x80) === 0) return [value, offset];
-		}
-		return undefined;
-	}
-
-	function parse_fields(bytes: Uint8Array): ProtoField[] | string {
-		const fields: ProtoField[] = [];
-		let offset = 0;
-		while (offset < bytes.length) {
-			const tag = read_varint(bytes, offset);
-			if (tag === undefined) return 'truncated tag';
-			const field = Math.floor(tag[0] / 8), wire = tag[0] % 8;
-			if (field === 0) return 'field 0';
-			offset = tag[1];
-			if (wire === 0) {
-				const value = read_varint(bytes, offset);
-				if (value === undefined) return `truncated varint in field ${field}`;
-				offset = value[1];
-				fields.push({ field, wire });
-			} else if (wire === 2) {
-				const length = read_varint(bytes, offset);
-				if (length === undefined || length[1] + length[0] > bytes.length) return `truncated bytes in field ${field}`;
-				fields.push({ field, wire, data: bytes.subarray(length[1], length[1] + length[0]) });
-				offset = length[1] + length[0];
-			} else if (wire === 1 || wire === 5) {
-				offset += wire === 1 ? 8 : 4;
-				if (offset > bytes.length) return `truncated fixed in field ${field}`;
-				fields.push({ field, wire });
-			} else return `invalid wire type ${wire} in field ${field}`;
-		}
-		return fields;
-	}
 
 	export function inspect(po_token: string | Uint8Array, content_binding: string): string | undefined {
 		if (typeof po_token === 'string' && !/^[A-Za-z0-9+/_-]+={0,2}$/.test(po_token)) return 'invalid base64';
 		const bytes = typeof po_token === 'string' ? base64ToU8(po_token) : po_token;
 
-		const fields = parse_fields(bytes);
+		const fields = parse_protobuf_fields(bytes);
 		if (typeof fields === 'string') return `protobuf: ${fields}`;
 
 		const rejected = fields.find(f => f.wire === 2 && REJECTED_BYTES_FIELDS.has(f.field));
@@ -182,8 +157,25 @@ export namespace PoToken {
 		return undefined;
 	}
 
+	function decode_token_info(bytes: Uint8Array, content_binding: string): TokenDecodeInfo | undefined {
+		const session_it = current_minter?.integrity_token;
+		const validation = WebPoCodec.validate_token(bytes, {
+			cipher: current_minter?.session_inner_cipher,
+			expectedBinding: content_binding,
+			expectedIntegrityToken: session_it ? base64ToU8(session_it) : undefined
+		});
+		if (!validation.decoded) return undefined;
+		return {
+			counter: validation.decoded.counter,
+			identifier: validation.identifier,
+			identifier_matches: validation.identifierMatched,
+			integrity_token_length: validation.decoded.integrityToken.length,
+			integrity_token_matches: validation.integrityTokenMatched
+		};
+	}
+
 	function record_mint(content_binding: string, po_token: string, bytes: Uint8Array): MintRecord {
-		const record: MintRecord = { content_binding, po_token, minted_at: Date.now(), precheck_error: inspect(bytes, content_binding), minter: current_minter };
+		const record: MintRecord = { content_binding, po_token, minted_at: Date.now(), precheck_error: inspect(bytes, content_binding), decoded: decode_token_info(bytes, content_binding), minter: current_minter };
 		mint_records.delete(content_binding);
 		mint_records.set(content_binding, record);
 		if (mint_records.size > MAX_MINT_RECORDS) mint_records.delete(mint_records.keys().next().value!);
@@ -203,8 +195,9 @@ export namespace PoToken {
 
 	async function build_minter(botguard_manager: BotGuardManager): PromiseResult<WebPoMinter> {
 		const web_po_signal_output: WebPoSignalOutput = [];
+		const solver = await load_native_botguard();
 
-		const botguard_response = await botguard_manager.run<BotGuardWebPo>(await load_native_botguard(), {
+		const botguard_response = await botguard_manager.run<BotGuardWebPo>(solver, {
 			content_binding: () => ({ webPoSignalOutput: web_po_signal_output }),
 			atn_page_url: 'https://www.youtube.com',
 			engagement_type: 'ENGAGEMENT_TYPE_UNKNOWN',
@@ -221,6 +214,7 @@ export namespace PoToken {
 
 		const bg_challenge = botguard_response.challenge.bg_challenge;
 		const event_id = bg_challenge.ytcfg?.EVENT_ID;
+		const session_inner_cipher = await (solver.extract_inner_key?.(bg_challenge) ?? Promise.resolve(undefined)).catch(() => undefined);
 		current_minter = {
 			created_at: Date.now(),
 			integrity_token: token_integrity_data.integrityToken ?? '',
@@ -231,8 +225,11 @@ export namespace PoToken {
 			global_name: bg_challenge.global_name,
 			interpreter_hash: bg_challenge.interpreter_hash,
 			interpreter_url: bg_challenge.interpreter_url.private_do_not_access_or_else_trusted_resource_url_wrapped_value,
+			program: bg_challenge.program,
 			botguard_response_length: botguard_response.web_response.length,
-			ytcfg: bg_challenge.ytcfg
+			ytcfg: bg_challenge.ytcfg,
+			inner_data: (web_po_signal_output as unknown as { innerData?: BotGuardInnerData }).innerData,
+			session_inner_cipher
 		};
 		emit({ type: 'minter_created', minter: current_minter });
 
