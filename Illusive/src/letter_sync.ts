@@ -16,6 +16,8 @@ export namespace LetterSync {
 	const REPEAT_MARGIN_S = 0.9;
 	const PACE_WEIGHT = 1.5;
 	const MIN_RUN = 3;
+	const MIN_PAIR_LETTERS = 9;
+	const MIN_PAIR_PROB = 0.65;
 	const SIMILAR_WORD = 80;
 	const SIMILAR_LINE = 85;
 	const DISAGREE_S = 1;
@@ -25,22 +27,40 @@ export namespace LetterSync {
 	const MAX_WEAK = 0.8;
 	const WEAK_CONFIDENCE = 0.1;
 	/** How far a line-synced line's words may be sung outside its timestamps */
-	const LINE_MARGIN_S = 0.5;
-	/** Line-synced lyrics whose letters are found in fewer of their lines than this don't match the vocals */
-	const MIN_WORDED = 0.5;
+	const LINE_MARGIN_S = 0.75;
 
 	const NUMBERS: Record<string, string> = {
-		0: 'zero', 1: 'one', 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six', 7: 'seven', 8: 'eight', 9: 'nine', 10: 'ten', 20: 'twenty', 100: 'hundred'
+		0: 'zero', 1: 'one', 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six', 7: 'seven', 8: 'eight', 9: 'nine',
+		10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen', 15: 'fifteen', 16: 'sixteen', 17: 'seventeen', 18: 'eighteen', 19: 'nineteen',
+		20: 'twenty', 30: 'thirty', 40: 'forty', 50: 'fifty', 60: 'sixty', 70: 'seventy', 80: 'eighty', 90: 'ninety', 100: 'hundred', 1000: 'thousand'
+	};
+	const COLLOQUIAL_EQUIV: Readonly<Record<string, string>> = {
+		gonna: 'going',
+		wanna: 'want',
+		gotta: 'got',
+		tryna: 'trying',
+		kinda: 'kind',
+		sorta: 'sort',
+		outta: 'out',
+		cuz: 'because',
+		cause: 'because',
+		bout: 'about',
+		til: 'until'
 	};
 	const VOCABLES = new Set(['aw', 'ah', 'aah', 'oh', 'ooh', 'ohh', 'oo', 'ooo', 'la', 'na', 'da', 'mm', 'mmm', 'hmm', 'uh', 'ay', 'ayy', 'ayo',
 		'hey', 'woah', 'whoa', 'wo', 'ha', 'eh', 'yeah', 'yea', 'ya', 'yah', 'huh', 'ooh-ooh', 'doo', 'ba', 'woo', 'mhm']);
 
 	/** Lowercase letters and apostrophes, small numbers spelled out: what the letter model can align */
 	export function letters_of(word: string): string {
-		const w = word.toLowerCase().replace(/’/g, '\'');
-		const number = NUMBERS[w.replace(/^[.,!?]+|[.,!?]+$/g, '')];
+		const w = word.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/’/g, '\'');
+		const number = NUMBERS[w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')];
 		if (number !== undefined) return number;
 		return w.replace(/[^a-z']/g, '').replace(/^'+|'+$/g, '');
+	}
+
+	/** Apostrophe-free form for Whisper matching (so `don't`/`dont` and `I'm`/`im` match cleanly) */
+	function bare_letters(letters: string): string {
+		return letters.replace(/'/g, '');
 	}
 
 	/**
@@ -394,13 +414,14 @@ export namespace LetterSync {
 	 * (a repeated chorus) is offered at each, its weight split between them.
 	 */
 	function whisper_points(ev: Evidence, lyrics: Lyrics): Point[] {
-		const h = ev.heard.map(w => w.letters);
-		const L = lyrics.letters;
+		const h = ev.heard.map(w => bare_letters(w.letters));
+		const L = lyrics.letters.map(bare_letters);
 		const memo = new Map<string, boolean>();
 		const match = (a: string, b: string) => {
 			if (!a || !b) return false;
 			if (a === b) return true;
-			if (a.length <= 3) return false;
+			if ((COLLOQUIAL_EQUIV[a] ?? a) === (COLLOQUIAL_EQUIV[b] ?? b)) return true;
+			if (a.length <= 3 || b.length <= 3) return false;
 			const key = `${a}|${b}`;
 			let r = memo.get(key);
 			if (r === undefined) memo.set(key, r = ratio(a, b) >= SIMILAR_WORD);
@@ -412,7 +433,10 @@ export namespace LetterSync {
 				if (!match(h[i], L[p]) || (i > 0 && p > 0 && match(h[i - 1], L[p - 1]))) continue;
 				let k = 0;
 				while (i + k < h.length && p + k < L.length && match(h[i + k], L[p + k])) k++;
-				if (k >= MIN_RUN) {
+				const pair_ok = k === 2
+					&& L[p].length + L[p + 1].length >= MIN_PAIR_LETTERS
+					&& (ev.heard[i].probability + ev.heard[i + 1].probability) / 2 >= MIN_PAIR_PROB;
+				if (k >= MIN_RUN || pair_ok) {
 					const places = by_heard.get(i) ?? [];
 					places.push([p, k]);
 					by_heard.set(i, places);
@@ -582,7 +606,7 @@ export namespace LetterSync {
 	}
 
 	/** Share of line l's words (`line_letters`) Whisper heard while that line was (per these starts) being sung */
-	function heard_share(ev: Evidence, line_letters: readonly string[], starts: readonly (number | null)[], l: number): number {
+	function heard_share(ev: Evidence, line_letters: readonly string[], starts: readonly (number | null)[], l: number, core_letters?: readonly string[]): number {
 		const s = starts[l];
 		if (s === null) return 0;
 		let next = s + 6;
@@ -594,11 +618,20 @@ export namespace LetterSync {
 			}
 		}
 		const until = Math.min(next, s + 12) + 1;
-		const window = ev.heard.filter(w => s - 1 <= w.start_s && w.start_s < until).map(w => w.letters);
-		const words = line_letters[l].split(' ').filter(Boolean);
+		const window = ev.heard.filter(w => s - 1 <= w.start_s && w.start_s < until).map(w => bare_letters(w.letters));
+		const words = line_letters[l].split(' ').map(bare_letters).filter(Boolean);
 		if (words.length === 0 || window.length === 0) return 0;
-		const hit = words.filter(x => window.some(w => x === w || (x.length > 3 && ratio(x, w) >= SIMILAR_WORD))).length;
-		return hit / words.length;
+		const count_hits = (list: readonly string[]) => {
+			if (list.length === 0) return 0;
+			const hit = list.filter(x => window.some(w => x === w || (COLLOQUIAL_EQUIV[x] ?? x) === (COLLOQUIAL_EQUIV[w] ?? w) || (x.length > 3 && ratio(x, w) >= SIMILAR_WORD))).length;
+			return hit / list.length;
+		};
+		const full = count_hits(words);
+		if (core_letters?.[l]) {
+			const core = core_letters[l].split(' ').map(bare_letters).filter(Boolean);
+			if (core.length > 0 && core.length < words.length) return Math.max(full, count_hits(core));
+		}
+		return full;
 	}
 
 	/**
@@ -645,6 +678,7 @@ export namespace LetterSync {
 		lyrics: Lyrics;
 		/** Word times from the pass each line's start was taken from */
 		words: WordTimes;
+		ev: Evidence;
 	}
 
 	function solve(plain: string, alignment: TrackAlignment): Solved | null {
@@ -666,8 +700,12 @@ export namespace LetterSync {
 		const starts = arbitrate(ev, lyrics, whole, chunked);
 		const compared = sung.filter(l => whole[l] !== null && chunked[l] !== null);
 		const agreeing = compared.length === 0 ? 0 : compared.filter(l => Math.abs(whole[l]! - chunked[l]!) <= DISAGREE_S).length / compared.length;
-		const heard_mean = sung.reduce((sum, l) => sum + heard_share(ev, lyrics.line_letters, starts, l), 0) / sung.length;
-		const weak = sung.filter(l => whole_lines.confidence[l] < WEAK_CONFIDENCE).length / sung.length;
+		const core_letters = lyrics.lines.map(line => line.replace(/\([^)]*\)/g, ' ').split(/\s+/).filter(Boolean).map(letters_of).join(' '));
+		const heard_mean = sung.reduce((sum, l) => sum + heard_share(ev, lyrics.line_letters, starts, l, core_letters), 0) / sung.length;
+		const weak = sung.filter(l => (starts[l] !== whole[l] ? line_starts(lyrics, chunked_words.onset, chunked_words.confidence).confidence[l] : whole_lines.confidence[l]) < WEAK_CONFIDENCE).length / sung.length;
+		const anchored_share = new Set(anchors.map(a => lyrics.words[a.word].line)).size / sung.length;
+		const confident = (agreeing >= MIN_AGREEING && heard_mean >= MIN_HEARD && weak <= MAX_WEAK)
+			|| (heard_mean >= 0.55 && (agreeing >= 0.45 || anchored_share >= 0.35) && weak <= 0.85);
 
 		// Lines without a start take the one before (else after) them, and no line starts before the one above it
 		const filled = starts.map((s, l) => s ?? starts.slice(0, l).reverse().find(x => x !== null) ?? starts.slice(l).find(x => x !== null) ?? 0);
@@ -679,10 +717,11 @@ export namespace LetterSync {
 				agreeing,
 				heard: heard_mean,
 				weak,
-				confident: agreeing >= MIN_AGREEING && heard_mean >= MIN_HEARD && weak <= MAX_WEAK
+				confident
 			},
 			lyrics,
-			words: { onset: pick('onset'), end: pick('end'), confidence: pick('confidence') }
+			words: { onset: pick('onset'), end: pick('end'), confidence: pick('confidence') },
+			ev
 		};
 	}
 
@@ -727,30 +766,138 @@ export namespace LetterSync {
 		});
 	}
 
+	/** Extends a line's last word end across held singing in `ev.voiced` (before the next line starts). */
+	function extend_line_end(ev: Evidence, raw_end_s: number, limit_s: number): number {
+		const max_end = Math.min(limit_s, raw_end_s + 2.5);
+		let f = Math.max(0, Math.floor(raw_end_s / ev.frame_s));
+		const stop = Math.min(ev.frames, Math.ceil(max_end / ev.frame_s));
+		let dips = 0;
+		let last_voiced = f;
+		for (; f < stop; f++) {
+			if (ev.voiced[f]) {
+				dips = 0;
+				last_voiced = f + 1;
+			} else if (++dips > 2) {
+				break;
+			}
+		}
+		return Math.max(raw_end_s, Math.min(limit_s, last_voiced * ev.frame_s));
+	}
+
+	/** Syllable-weighted fallback word segments when MMS-FA missed one line inside a confident word-synced song. */
+	function syllable_segments_in_span(text: string, start_ms: number, end_ms: number): LyricsSegment[] | null {
+		const tokens = text.trim().match(/\S+\s*/g) ?? [];
+		if (tokens.length === 0) return null;
+		const weights = tokens.map(t => Math.max(0.5, LyricsAlign.word_syllables(t)));
+		const total = weights.reduce((a, b) => a + b, 0);
+		const safe_end = Math.max(start_ms + 100, end_ms);
+		let acc = 0;
+		return tokens.map((token, i) => {
+			const s = Math.round(start_ms + (safe_end - start_ms) * acc / total);
+			acc += weights[i];
+			const e = Math.round(start_ms + (safe_end - start_ms) * acc / total);
+			return { text: token, start_ms: s, end_ms: Math.max(s, e) };
+		});
+	}
+
+	/** Aligns core words (without parenthesized adlibs) when full-line alignment fails, keeping segments matching `text`. */
+	function align_without_adlibs(ev: Evidence, emis: Float32Array, text: string, f0: number, f1: number): LyricsSegment[] | null {
+		if (!/\([^)]*\)/.test(text)) return null;
+		const tokens = text.trim().match(/\S+\s*/g) ?? [];
+		if (tokens.length === 0) return null;
+		let depth = 0;
+		const core_idx: number[] = [];
+		tokens.forEach((tok, i) => {
+			const opens = (tok.match(/\(/g) ?? []).length;
+			const closes = (tok.match(/\)/g) ?? []).length;
+			const inside = depth > 0 || tok.trimStart().startsWith('(');
+			depth = Math.max(0, depth + opens - closes);
+			if (!inside && letters_of(tok)) core_idx.push(i);
+		});
+		if (core_idx.length === 0 || core_idx.length === tokens.length) return null;
+		const core_tokens = core_idx.map(i => tokens[i]);
+		const core_letters = core_tokens.map(letters_of);
+		const times = align_words(ev, emis, { words: core_tokens.map(t => ({ text: t, line: 0 })), letters: core_letters }, 0, core_tokens.length, f0, f1);
+		const full_times: { start: number | null; end: number | null; confidence: number | null }[] = tokens.map(() => ({ start: null, end: null, confidence: null }));
+		core_idx.forEach((orig_i, ci) => {
+			full_times[orig_i] = {
+				start: times.onset[ci] === null ? null : times.onset[ci] * ev.frame_s,
+				end: times.end[ci] === null ? null : times.end[ci] * ev.frame_s,
+				confidence: times.confidence[ci]
+			};
+		});
+		return segments_of(text, full_times);
+	}
+
+	function clamp_segments_start(segments: LyricsSegment[], min_ms: number): LyricsSegment[] {
+		return segments.map((seg) => {
+			const start_ms = Math.max(min_ms, seg.start_ms);
+			const end_ms = seg.end_ms === null ? null : Math.max(start_ms, seg.end_ms);
+			return { ...seg, start_ms, end_ms };
+		});
+	}
+
 	/**
 	 * Word timings for plain lyrics from the letters' alignment, or null when the line timings can't be trusted. Lines
-	 * whose letters were barely found (and lines of sounds) keep only their line timing.
+	 * whose letters were barely found (and lines of sounds) keep only their line timing (unless other lines already
+	 * established word sync, in which case non-vocable lines get syllable fallback over their span).
 	 */
 	export function word_sync(plain: string, alignment: TrackAlignment): ParsedLyrics | null {
 		const solved = solve(plain, alignment);
 		if (!solved?.placement.confident) return null;
-		const { placement, lyrics, words } = solved;
+		const { placement, lyrics, words, ev } = solved;
+		const raw_segments = placement.lyrics.lines.map((line, l): LyricsSegment[] | null => {
+			if (lyrics.vocal_lines.has(l)) return null;
+			const idx = lyrics.words.flatMap((w, i) => (w.line === l ? [i] : []));
+			let segments = segments_of(line.text, idx.map(i => ({ start: lyrics.letters[i] ? words.onset[i] : null, end: words.end[i], confidence: words.confidence[i] })));
+			if (segments === null) return null;
+			if (segments[0].start_ms < line.start_ms!) {
+				if (line.start_ms! - segments[0].start_ms > 500) return null;
+				segments = clamp_segments_start(segments, line.start_ms!);
+			}
+			const next_start_s = l + 1 < placement.lyrics.lines.length ? placement.lyrics.lines[l + 1].start_ms! / 1000 : ev.duration_s;
+			const last = segments[segments.length - 1];
+			const extended_end = Math.round(extend_line_end(ev, (last.end_ms ?? last.start_ms) / 1000, next_start_s) * 1000);
+			if (extended_end > (last.end_ms ?? last.start_ms)) {
+				segments = [...segments.slice(0, -1), { ...last, end_ms: extended_end }];
+			}
+			return segments;
+		});
+		const has_worded = raw_segments.some(s => s !== null);
 		const lines: LyricsLine[] = placement.lyrics.lines.map((line, l) => {
 			if (lyrics.vocal_lines.has(l)) return line;
-			const idx = lyrics.words.flatMap((w, i) => (w.line === l ? [i] : []));
-			const segments = segments_of(line.text, idx.map(i => ({ start: lyrics.letters[i] ? words.onset[i] : null, end: words.end[i], confidence: words.confidence[i] })));
-			// Pushed later than its words by the line above it: the words can't be trusted either
-			if (segments === null || segments[0].start_ms < line.start_ms!) return line;
-			return { ...line, segments };
+			let segments = raw_segments[l];
+			if (segments === null && has_worded) {
+				const next_ms = l + 1 < placement.lyrics.lines.length ? placement.lyrics.lines[l + 1].start_ms! : Math.round(ev.duration_s * 1000);
+				const est_end = Math.min(next_ms, line.start_ms! + Math.max(500, LyricsAlign.line_syllables(line.text) * 250));
+				segments = syllable_segments_in_span(line.text, line.start_ms!, est_end);
+			}
+			return segments === null ? line : { ...line, segments };
 		});
 		return { sync_type: lines.some(line => line.segments !== undefined) ? 'WORD' : 'LINE', lines };
 	}
 
+	/** Estimates global offset (seconds) between Whisper words and line-synced start times when consistent. */
+	function estimate_line_offset_s(ev: Evidence, starts_s: readonly number[], line_letters: readonly string[]): number {
+		const diffs: number[] = [];
+		for (let k = 0; k < starts_s.length; k++) {
+			const s = starts_s[k];
+			const words = line_letters[k].split(' ').map(bare_letters).filter(w => w.length >= 4);
+			if (words.length === 0) continue;
+			const first = words[0];
+			const hit = ev.heard.find(w => Math.abs(w.start_s - s) <= 2.5 && ratio(bare_letters(w.letters), first) >= SIMILAR_WORD);
+			if (hit) diffs.push(hit.start_s - s);
+		}
+		if (diffs.length < 4) return 0;
+		diffs.sort((a, b) => a - b);
+		const med = diffs[diffs.length >> 1];
+		return Math.abs(med) <= 2.5 ? med : 0;
+	}
+
 	/**
 	 * Word timings for line-synced lyrics: each line's letters aligned within its own timestamps (plus a margin), so
-	 * the source's line timing anchors them. Lines whose letters were barely found keep only their line timing; null
-	 * when that's most of them, when Whisper didn't hear the lines where they're timed (letters common to any lyrics
-	 * line up somewhere), or when the analysis isn't intact.
+	 * the source's line timing anchors them. Lines whose letters were barely found get syllable fallback once enough
+	 * lines align cleanly; null when the lyrics don't match the vocals or the analysis isn't intact.
 	 */
 	export function word_sync_lines<L extends LyricsLine>(lyrics: LyricsAlign.Lined<L>, alignment: TrackAlignment): LyricsAlign.Lined<L> | null {
 		if (lyrics.sync_type !== 'LINE') return null;
@@ -758,13 +905,21 @@ export namespace LetterSync {
 		if (ev === null) return null;
 		const timed = lyrics.lines.flatMap((line, index) => (line.start_ms !== null && !LyricsAlign.is_header(line.text) && line.text.trim() !== '' ? [index] : []));
 		const line_letters = timed.map(index => lyrics.lines[index].text.trim().split(/\s+/).map(letters_of).join(' '));
+		const core_letters = timed.map(index => lyrics.lines[index].text.replace(/\([^)]*\)/g, ' ').trim().split(/\s+/).map(letters_of).join(' '));
 		const starts = timed.map(index => lyrics.lines[index].start_ms! / 1000);
 		const sung_k = timed.flatMap((index, k) => (lyrics.lines[index].text.trim().split(/\s+/).every(is_vocable) ? [] : [k]));
-		if (sung_k.length === 0 || sung_k.reduce((sum, k) => sum + heard_share(ev, line_letters, starts, k), 0) / sung_k.length < MIN_HEARD) return null;
+		if (sung_k.length === 0) return null;
+		const heard_mean = sung_k.reduce((sum, k) => sum + heard_share(ev, line_letters, starts, k, core_letters), 0) / sung_k.length;
+		if (ev.heard.length >= 10 && heard_mean < 0.2) return null;
+		const offset_s = estimate_line_offset_s(ev, starts, line_letters);
 		const emis = emissions(ev, CHUNKED);
 		let sung = 0;
 		let worded = 0;
+		let conf_sum = 0;
+		let conf_n = 0;
 		const lines = lyrics.lines.map(line => ({ ...line }));
+		const spans: (LyricsSegment[] | null)[] = lyrics.lines.map(() => null);
+		const line_limits_ms = new Map<number, number>();
 		timed.forEach((index, k) => {
 			const line = lyrics.lines[index];
 			const tokens = line.text.trim().split(/\s+/);
@@ -772,21 +927,50 @@ export namespace LetterSync {
 			sung++;
 			const start_s = line.start_ms! / 1000;
 			const next = timed[k + 1] === undefined ? null : lyrics.lines[timed[k + 1]].start_ms! / 1000;
-			const until = next !== null && next > start_s ? next : Math.min(ev.duration_s, start_s + 10);
-			const f0 = Math.max(0, Math.trunc((start_s - LINE_MARGIN_S) / ev.frame_s));
-			const f1 = Math.min(ev.frames, Math.trunc((until + LINE_MARGIN_S) / ev.frame_s) + 1);
+			const own_end = line.end_ms !== null && line.end_ms > line.start_ms! && (next === null || line.end_ms / 1000 <= next) ? line.end_ms / 1000 : null;
+			const until = own_end ?? (next !== null && next > start_s ? next : Math.min(ev.duration_s, start_s + 10));
+			line_limits_ms.set(index, Math.round((next !== null && next > start_s ? next : until) * 1000));
+			const f0 = Math.max(0, Math.trunc((start_s + offset_s - LINE_MARGIN_S) / ev.frame_s));
+			const f1 = Math.min(ev.frames, Math.trunc((until + offset_s + LINE_MARGIN_S) / ev.frame_s) + 1);
 			const letters = tokens.map(letters_of);
 			const times = align_words(ev, emis, { words: tokens.map(text => ({ text, line: 0 })), letters }, 0, tokens.length, f0, f1);
-			const segments = segments_of(line.text, tokens.map((_, i) => ({
+			let segments = segments_of(line.text, tokens.map((_, i) => ({
 				start: times.onset[i] === null ? null : times.onset[i] * ev.frame_s,
 				end: times.end[i] === null ? null : times.end[i] * ev.frame_s,
 				confidence: times.confidence[i]
 			})));
+			if (segments === null) segments = align_without_adlibs(ev, emis, line.text, f0, f1);
 			if (segments === null) return;
+			const line_confs = times.confidence.filter((c): c is number => c !== null);
+			if (line_confs.length > 0) {
+				conf_sum += line_confs.reduce((a, b) => a + b, 0) / line_confs.length;
+				conf_n++;
+			}
+			const last = segments[segments.length - 1];
+			const limit_s = next !== null && next > start_s ? next : ev.duration_s;
+			const extended_end = Math.round(extend_line_end(ev, (last.end_ms ?? last.start_ms) / 1000, limit_s) * 1000);
+			if (extended_end > (last.end_ms ?? last.start_ms)) {
+				segments = [...segments.slice(0, -1), { ...last, end_ms: extended_end }];
+			}
 			worded++;
-			lines[index] = { ...lines[index], segments };
+			spans[index] = segments;
 		});
-		if (sung === 0 || worded / sung < MIN_WORDED) return null;
+		const word_share = sung === 0 ? 0 : worded / sung;
+		const mean_conf = conf_n === 0 ? 0 : conf_sum / conf_n;
+		const ok = (heard_mean >= 0.4 && word_share >= 0.65)
+			|| (heard_mean >= 0.25 && word_share >= 0.75 && mean_conf >= 0.25)
+			|| (ev.heard.length < 10 && word_share >= 0.8 && mean_conf >= 0.3);
+		if (!ok) return null;
+		timed.forEach((index) => {
+			const line = lines[index];
+			if (line.text.trim().split(/\s+/).every(is_vocable)) return;
+			const segs = spans[index] ?? syllable_segments_in_span(
+				line.text,
+				line.start_ms!,
+				Math.min(line_limits_ms.get(index) ?? (line.start_ms! + 4000), line.end_ms ?? (line.start_ms! + Math.max(500, LyricsAlign.line_syllables(line.text) * 250)))
+			);
+			if (segs !== null) lines[index] = { ...line, segments: segs };
+		});
 		return { ...lyrics, sync_type: 'WORD', lines };
 	}
 }

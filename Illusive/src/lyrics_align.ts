@@ -10,6 +10,7 @@ export namespace LyricsAlign {
 	const VOICE_LOW = 0.3;
 	const VOICE_HIGH = 0.7;
 	const MIN_MS_PER_SYLLABLE = 90;
+	const MIN_WORD_MS_PER_SYLLABLE = 60;
 	const MIN_SONG_MS_PER_SYLLABLE = 100;
 	const MAX_SONG_MS_PER_SYLLABLE = 900;
 	const MAX_LINE_VOICED_MS = 14_000;
@@ -29,8 +30,8 @@ export namespace LyricsAlign {
 	const MIN_FITTING_LINES = 0.75;
 	const MIN_VOICED_STARTS = 0.8;
 	const MAX_MEAN_LINE_COST = 1.2;
-	const MAX_VOICED_SHARE = 0.875;
-	const MIN_WORD_SYNCED_LINES = 0.75;
+	const MAX_VOICED_SHARE = 0.94;
+	const MIN_WORD_SYNCED_LINES = 0.65;
 	/** Lines often run on into a pause before the next one, so the singing rate is read from the quicker lines */
 	const SYLLABLE_RATE_QUANTILE = 0.25;
 	const MIN_ESTIMATED_MS_PER_SYLLABLE = 150;
@@ -64,9 +65,16 @@ export namespace LyricsAlign {
 		return lines;
 	}
 
+	const NUMBERS: Record<string, string> = {
+		0: 'zero', 1: 'one', 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six', 7: 'seven', 8: 'eight', 9: 'nine',
+		10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen', 15: 'fifteen', 16: 'sixteen', 17: 'seventeen', 18: 'eighteen', 19: 'nineteen',
+		20: 'twenty', 30: 'thirty', 40: 'forty', 50: 'fifty', 60: 'sixty', 70: 'seventy', 80: 'eighty', 90: 'ninety', 100: 'hundred'
+	};
+
 	/** Lowercase letters and digits only, accents removed */
 	function bare_word(word: string): string {
-		return word.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
+		const bare = word.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
+		return NUMBERS[bare] ?? bare;
 	}
 
 	export function word_syllables(word: string): number {
@@ -175,6 +183,24 @@ export namespace LyricsAlign {
 		return -1;
 	}
 
+	/** Forward scan from `from` up to `to`, stopping after a 500ms silent pause once singing was heard. */
+	function voiced_end_cell(grid: Grid, from: number, to: number): number {
+		let seen_voice = false;
+		let silent_run = 0;
+		let last = -1;
+		const hi = Math.min(to, grid.length);
+		for (let g = Math.max(0, from); g < hi; g++) {
+			if (grid.voiced[g] >= 0.5) {
+				seen_voice = true;
+				silent_run = 0;
+				last = g;
+			} else if (seen_voice && ++silent_run >= 2) {
+				break;
+			}
+		}
+		return last;
+	}
+
 	/** Share of cells voiced from the first voiced cell until `end`; near 1 when the vocal model hears singing through every pause */
 	function voiced_share(grid: Grid, end: number): number {
 		let first = 0;
@@ -187,9 +213,9 @@ export namespace LyricsAlign {
 	/**
 	 * Line timings for plain lyrics, or null when the vocals don't fit them well. Lines are placed by dynamic programming:
 	 * each line should take voiced time in proportion to its syllables, start where singing starts, and new sections
-	 * should follow a pause.
+	 * should follow a pause. `pull` lowers the cost of starting a line near an anchor time.
 	 */
-	export function line_sync(plain: string, vocals: VocalActivity): ParsedLyrics | null {
+	export function line_sync(plain: string, vocals: VocalActivity, pull?: (line: number, ms: number) => number): ParsedLyrics | null {
 		const lines = sung_lines(plain);
 		if (lines.length < 2 || vocals.voice.length === 0) return null;
 		const grid = grid_of(vocals);
@@ -200,7 +226,7 @@ export namespace LyricsAlign {
 
 		const end = last_voiced_cell(grid, 0, grid.length) + 1;
 		if (end <= 0) return null;
-		if (voiced_share(grid, end) > MAX_VOICED_SHARE) return null;
+		if (!pull && voiced_share(grid, end) > MAX_VOICED_SHARE) return null;
 		const n = lines.length;
 		const size = grid.length;
 
@@ -215,6 +241,7 @@ export namespace LyricsAlign {
 			const gap = grid.silence_before[g];
 			if (lines[line].section_start) cost -= W_SECTION * Math.min(gap, SECTION_GAP_MS) / SECTION_GAP_MS;
 			else if (gap > INNER_GAP_MS) cost += W_INNER_GAP * Math.min(gap - INNER_GAP_MS, 5_000) / 5_000;
+			if (pull) cost -= pull(line, g * STEP_MS);
 			return cost;
 		};
 		const min_cells = (line: number) => Math.max(1, Math.ceil(syllables[line] * MIN_MS_PER_SYLLABLE / STEP_MS));
@@ -299,7 +326,7 @@ export namespace LyricsAlign {
 			sync_type: 'LINE',
 			lines: lines.map((line, i): LyricsLine => {
 				const to = i + 1 < n ? starts[i + 1] : end;
-				const sung_until = last_voiced_cell(grid, starts[i], to);
+				const sung_until = voiced_end_cell(grid, starts[i], to);
 				return { text: line.text, start_ms: starts[i] * STEP_MS, end_ms: (sung_until === -1 ? to : sung_until + 1) * STEP_MS };
 			})
 		};
@@ -344,15 +371,104 @@ export namespace LyricsAlign {
 		return segments;
 	}
 
+	/** Matches Whisper heard words near one line in order, returning word index -> clamped start_ms. */
+	function match_line_heard_words(words: readonly string[], heard: readonly HeardWord[], start_ms: number, end_ms: number): Map<number, number> {
+		const out = new Map<number, number>();
+		if (heard.length === 0 || words.length === 0) return out;
+		const nearby = heard.filter(w => w.start_ms >= start_ms - 600 && w.start_ms <= end_ms + 600);
+		if (nearby.length === 0) return out;
+		const l_tokens = words.map(bare_word);
+		const h_tokens = nearby.map(w => bare_word(w.text));
+		const n = l_tokens.length;
+		const m = h_tokens.length;
+		const dp = Array.from({ length: n + 1 }, () => new Float64Array(m + 1));
+		const back = Array.from({ length: n + 1 }, () => new Uint8Array(m + 1));
+		for (let i = 1; i <= n; i++) {
+			for (let j = 1; j <= m; j++) {
+				let best = dp[i - 1][j];
+				let dir = 1;
+				if (dp[i][j - 1] > best) {
+					best = dp[i][j - 1];
+					dir = 2;
+				}
+				const a = l_tokens[i - 1];
+				const b = h_tokens[j - 1];
+				if (a.length >= 2 && b.length >= 2) {
+					const sim = a === b ? 1 : (a.length >= 4 && b.length >= 4 ? similarity(a, b) : 0);
+					if (sim >= 0.65) {
+						const take = dp[i - 1][j - 1] + sim * (0.5 + nearby[j - 1].probability);
+						if (take > best) {
+							best = take;
+							dir = 3;
+						}
+					}
+				}
+				dp[i][j] = best;
+				back[i][j] = dir;
+			}
+		}
+		const matched: [number, number][] = [];
+		for (let i = n, j = m; i > 0 && j > 0;) {
+			if (back[i][j] === 3) {
+				matched.push([i - 1, Math.min(end_ms, Math.max(start_ms, nearby[j - 1].start_ms))]);
+				i--;
+				j--;
+			} else if (back[i][j] === 1) i--;
+			else j--;
+		}
+		matched.reverse();
+		// Enforce monotonic word times across anchors
+		let prev = start_ms;
+		for (const [idx, ms] of matched) {
+			const clamped = Math.max(prev, ms);
+			out.set(idx, clamped);
+			prev = clamped;
+		}
+		return out;
+	}
+
+	/** Spreads words over `[start_ms, end_ms]` using anchored Whisper word starts where available, else `spread_words`. */
+	function spread_anchored_words(grid: Grid, words: string[], start_ms: number, end_ms: number, anchors: ReadonlyMap<number, number>): LyricsSegment[] {
+		if (anchors.size === 0 || words.length <= 1) return spread_words(grid, words, start_ms, end_ms);
+		const known = [...anchors.entries()].sort((a, b) => a[0] - b[0]);
+		const segments: LyricsSegment[] = [];
+		if (known[0][0] > 0) {
+			const head_end = Math.max(start_ms + 1, known[0][1]);
+			segments.push(...spread_words(grid, words.slice(0, known[0][0]), start_ms, head_end));
+		}
+		for (let k = 0; k < known.length; k++) {
+			const [a_i, a_t] = known[k];
+			const b_i = k + 1 < known.length ? known[k + 1][0] : words.length;
+			const b_t = k + 1 < known.length ? known[k + 1][1] : Math.round(end_ms);
+			const slice_start = Math.max(start_ms, a_t);
+			const slice_end = Math.max(slice_start + 1, b_t);
+			segments.push(...spread_words(grid, words.slice(a_i, b_i), slice_start, slice_end));
+		}
+		for (let i = 0; i < segments.length; i++) {
+			if (i > 0) segments[i].start_ms = Math.max(segments[i].start_ms, segments[i - 1].start_ms);
+			if (i + 1 < segments.length) {
+				segments[i + 1].start_ms = Math.max(segments[i + 1].start_ms, segments[i].start_ms);
+				segments[i].end_ms = segments[i + 1].start_ms;
+			} else {
+				segments[i].end_ms = Math.max(segments[i].start_ms, Math.round(end_ms));
+			}
+		}
+		return segments;
+	}
+
 	/**
-	 * Word timings for line synced lyrics, or null when too few lines fit the vocals. A line's words share the voiced
-	 * time between its start and where its singing stops, in proportion to their syllables.
+	 * Word timings for line synced lyrics, or null when too few lines fit the vocals. Uses Silero speech and Whisper
+	 * word timestamps when available, falling back to EffNet voice activity and syllable weights.
 	 */
-	export function word_sync<L extends LyricsLine>(lyrics: Lined<L>, vocals: VocalActivity): Lined<L> | null {
+	export function word_sync<L extends LyricsLine>(lyrics: Lined<L>, vocals: VocalActivity | HeardVocals): Lined<L> | null {
 		if (vocals.voice.length === 0) return null;
 		const timed = lyrics.lines.map((line, index) => ({ line, index })).filter(({ line }) => line.start_ms !== null && !is_header(line.text) && line.text.trim() !== '');
 		if (timed.length === 0) return null;
-		const grid = grid_of(vocals);
+		const speech_curve = 'speech' in vocals && vocals.speech?.voice.some(v => v >= VOICE_HIGH)
+			? { hop_ms: vocals.speech.hop_ms, window_ms: vocals.speech.hop_ms, duration_ms: vocals.duration_ms, voice: vocals.speech.voice, segments: [] }
+			: null;
+		const grid = grid_of(speech_curve ?? vocals);
+		const heard_words = 'words' in vocals && vocals.words !== null ? vocals.words.words : [];
 		// Until the next line starts, or the line's own end when the source has one
 		const span_end = (k: number) => {
 			const { start_ms, end_ms } = timed[k].line;
@@ -362,13 +478,32 @@ export namespace LyricsAlign {
 
 		let voiced_total = 0;
 		let syllable_total = 0;
+		const line_rates: number[] = [];
 		for (let k = 0; k < timed.length; k++) {
-			const from = Math.floor(timed[k].line.start_ms! / STEP_MS);
-			const to = Math.min(grid.length, Math.ceil(span_end(k) / STEP_MS));
-			if (to > from) voiced_total += grid.cum[to] - grid.cum[from];
-			syllable_total += line_syllables(timed[k].line.text);
+			const start = timed[k].line.start_ms!;
+			const limit = span_end(k);
+			const syl = line_syllables(timed[k].line.text);
+			const from = Math.floor(start / STEP_MS);
+			const to = Math.min(grid.length, Math.ceil(limit / STEP_MS));
+			const v = to > from ? grid.cum[to] - grid.cum[from] : 0;
+			// Skip lines spanning huge instrumental breaks when computing the song's singing pace
+			if (limit - start <= syl * 1200 || v >= (limit - start) * 0.35) {
+				voiced_total += v;
+				syllable_total += syl;
+				if (v > 0) line_rates.push(v / syl);
+			}
 		}
-		const ms_per_syllable = voiced_total / syllable_total;
+		if (syllable_total === 0) {
+			for (let k = 0; k < timed.length; k++) {
+				const from = Math.floor(timed[k].line.start_ms! / STEP_MS);
+				const to = Math.min(grid.length, Math.ceil(span_end(k) / STEP_MS));
+				if (to > from) voiced_total += grid.cum[to] - grid.cum[from];
+				syllable_total += line_syllables(timed[k].line.text);
+			}
+		}
+		const sorted_rates = [...line_rates].sort((a, b) => a - b);
+		const median_rate = sorted_rates.length >= 4 ? sorted_rates[sorted_rates.length >> 1] : voiced_total / Math.max(1, syllable_total);
+		const ms_per_syllable = sorted_rates.length >= 4 ? (0.5 * median_rate + 0.5 * (voiced_total / Math.max(1, syllable_total))) : voiced_total / Math.max(1, syllable_total);
 		if (ms_per_syllable < MIN_SONG_MS_PER_SYLLABLE || ms_per_syllable > MAX_SONG_MS_PER_SYLLABLE) return null;
 
 		const lines = lyrics.lines.map(line => ({ ...line }));
@@ -383,11 +518,14 @@ export namespace LyricsAlign {
 			const sung_until = last_voiced_cell(grid, from, Math.ceil(limit / STEP_MS));
 			const voiced = sung_until === -1 ? 0 : grid.cum[sung_until + 1] - grid.cum[from];
 			const sung_ms = sung_until === -1 ? 0 : (sung_until + 1) * STEP_MS - start;
-			const fits = voiced >= expected * 0.35 && sung_ms / syllables >= MIN_MS_PER_SYLLABLE && Math.abs(Math.log((voiced + 200) / (expected + 200))) <= LINE_RATE_TOLERANCE;
+			const words = line_words(line.text);
+			const word_anchors = match_line_heard_words(words, heard_words, start, limit);
+			const fits = (voiced >= expected * 0.25 && sung_ms / syllables >= MIN_WORD_MS_PER_SYLLABLE && Math.abs(Math.log((voiced + 200) / (expected + 200))) <= LINE_RATE_TOLERANCE)
+				|| word_anchors.size >= Math.max(2, Math.ceil(words.length * 0.5));
 			if (fits) fitting++;
 			// A line that doesn't fit gets its words over the time its syllables predict
-			const end = Math.min(limit, start + Math.max(syllables * MIN_MS_PER_SYLLABLE, fits ? Math.min(sung_ms, expected * 2.5) : expected));
-			lines[index].segments = spread_words(grid, line_words(line.text), start, Math.max(end, start + STEP_MS));
+			const end = Math.min(limit, start + Math.max(syllables * MIN_WORD_MS_PER_SYLLABLE, fits ? Math.min(sung_ms, expected * 2.5) : expected));
+			lines[index].segments = spread_anchored_words(grid, words, start, Math.max(end, start + STEP_MS), word_anchors);
 			lines[index].end_ms ??= Math.round(end);
 		}
 		if (fitting / timed.length < MIN_WORD_SYNCED_LINES) return null;
@@ -826,12 +964,17 @@ export namespace LyricsAlign {
 		if (known.length < 2) return null;
 		const syllables = lines.map(line => line_syllables(line.text));
 		const sum = (from: number, to: number) => syllables.slice(from, to).reduce((a, b) => a + b, 0);
+		const anchored_syl = sum(known[0][0], known[known.length - 1][0]);
+		const anchored_ms = known[known.length - 1][1] - known[0][1];
+		const edge_rate = anchored_syl > 0 && anchored_ms > 0
+			? Math.min(450, Math.max(120, anchored_ms / anchored_syl))
+			: DEFAULT_MS_PER_SYLLABLE;
 		const at = lines.map((_, l) => {
 			const next = known.findIndex(([x]) => x >= l);
 			if (next >= 0 && known[next][0] === l) return known[next][1];
 			if (next <= 0) {
 				const [x, t] = next < 0 ? known[known.length - 1] : known[0];
-				return l < x ? t - sum(l, x) * DEFAULT_MS_PER_SYLLABLE : t + sum(x, l) * DEFAULT_MS_PER_SYLLABLE;
+				return l < x ? t - sum(l, x) * edge_rate : t + sum(x, l) * edge_rate;
 			}
 			const [x0, t0] = known[next - 1];
 			const [x1, t1] = known[next];
@@ -840,12 +983,39 @@ export namespace LyricsAlign {
 		return { sync_type: 'LINE', lines: lines.map((line, k) => ({ text: line.text, start_ms: Math.round(Math.max(0, at[k])), end_ms: null })) };
 	}
 
-	/** The beat aligner with each anchored line drawn toward its estimated start */
-	function pulled_beat_sync(plain: string, starts: ReadonlyMap<number, number>, vocals: VocalActivity, beats: readonly number[]): ParsedLyrics | null {
-		return beat_line_sync(plain, vocals, beats, (line, ms) => {
+	function pull_fn(starts: ReadonlyMap<number, number>): (line: number, ms: number) => number {
+		return (line, ms) => {
 			const t = starts.get(line);
 			return t === undefined ? 0 : PULL_WEIGHT * Math.exp(-((ms - t) ** 2) / (2 * PULL_SIGMA_MS ** 2));
-		})?.lyrics ?? null;
+		};
+	}
+
+	/** The beat aligner with each anchored line drawn toward its estimated start */
+	function pulled_beat_sync(plain: string, starts: ReadonlyMap<number, number>, vocals: VocalActivity, beats: readonly number[]): ParsedLyrics | null {
+		return beat_line_sync(plain, vocals, beats, pull_fn(starts))?.lyrics ?? null;
+	}
+
+	/** The vocal activity aligner with each anchored line drawn toward its estimated start */
+	function pulled_line_sync(plain: string, starts: ReadonlyMap<number, number>, vocals: VocalActivity): ParsedLyrics | null {
+		return line_sync(plain, vocals, pull_fn(starts));
+	}
+
+	/** Sets or refines line `end_ms` using the end of singing in `[start_ms, next)` before a pause. */
+	function with_voiced_ends(lyrics: ParsedLyrics, vocals: VocalActivity): ParsedLyrics {
+		const grid = grid_of(vocals);
+		return {
+			...lyrics,
+			lines: lyrics.lines.map((line, i) => {
+				if (line.start_ms === null) return line;
+				const next = lyrics.lines[i + 1]?.start_ms ?? vocals.duration_ms;
+				const from = Math.max(0, Math.floor(line.start_ms / STEP_MS));
+				const to = Math.min(grid.length, Math.ceil(next / STEP_MS));
+				const last_voiced = voiced_end_cell(grid, from, to);
+				if (last_voiced < 0) return line;
+				const end_ms = Math.min(next, Math.max(line.start_ms + STEP_MS, (last_voiced + 1) * STEP_MS));
+				return { ...line, end_ms: line.end_ms === null ? end_ms : Math.min(line.end_ms, end_ms) };
+			})
+		};
 	}
 
 	/** Each line's median start over the candidates */
@@ -893,9 +1063,12 @@ export namespace LyricsAlign {
 		const lines = sung_lines(plain);
 		if (lines.length < 2 || vocals.words === null) return null;
 		const found = anchors(lines, vocals.words.words);
-		if (line_estimates(lines, found, 'first').size < MIN_ANCHORED_LINES * lines.length) return null;
+		const first_est = line_estimates(lines, found, 'first');
 		const heard = vocals.words.words.filter(w => bare_word(w.text).length >= MIN_ANCHOR_LETTERS).length;
 		if (found.length < MIN_HEARD_MATCHED * heard) return null;
+		const enough_lines = first_est.size >= MIN_ANCHORED_LINES * lines.length
+			|| (first_est.size >= Math.min(lines.length, Math.max(3, Math.ceil(0.3 * lines.length))) && heard > 0 && found.length >= 0.55 * heard);
+		if (!enough_lines) return null;
 		const beats = vocals.beat_grid?.beats_ms ?? vocals.rhythm?.beats_ms ?? [];
 		const speech: VocalActivity | null = vocals.speech === null
 			? null
@@ -908,8 +1081,16 @@ export namespace LyricsAlign {
 				out[`spread (${how})`] = interpolate(lines, starts);
 				out[`beats, EffNet (${how})`] = pulled_beat_sync(plain, starts, vocals, beats);
 				out[`beats, Silero (${how})`] = speech === null ? null : pulled_beat_sync(plain, starts, speech, beats);
+				out[`voice (${how})`] = pulled_line_sync(plain, starts, vocals);
+				out[`speech (${how})`] = speech === null ? null : pulled_line_sync(plain, starts, speech);
 			}
-			out.median = median_lines(lines, [out['spread (median)'], out['beats, EffNet (median)'], out['beats, Silero (median)']]);
+			out.median = median_lines(lines, [
+				out['spread (median)'],
+				out['beats, EffNet (median)'],
+				out['beats, Silero (median)'],
+				out['voice (median)'],
+				out['speech (median)']
+			]);
 			return out;
 		};
 		const halves = [0, 1].map(parity => found.filter(a => a.line % 2 === parity));
@@ -930,6 +1111,7 @@ export namespace LyricsAlign {
 		for (const [name, lyrics] of unanchored) candidates.push({ name, lyrics, error_ms: estimate_error(lyrics, estimates) });
 		const best = candidates.reduce((a, b) => (b.error_ms < a.error_ms ? b : a));
 		if (best.lyrics === null || best.error_ms > MAX_HELD_OUT_ERROR_MS) return null;
-		return { lyrics: best.lyrics, picked: best.name, candidates };
+		const active = speech?.voice.some(v => v >= VOICE_HIGH) ? speech : vocals;
+		return { lyrics: with_voiced_ends(best.lyrics, active), picked: best.name, candidates };
 	}
 }

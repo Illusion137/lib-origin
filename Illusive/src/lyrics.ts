@@ -193,16 +193,16 @@ export namespace Lyrics {
 		return lyrics.sync_type === 'LINE' ? LyricsAlign.syllable_word_sync(lyrics) : null;
 	}
 	const resolved_ids = new Map<string, string>();
-	async function server_track_id(track: Track): PromiseResult<string> {
+	async function server_track_id(track: Track, contribute = true): PromiseResult<string> {
 		if (track.illusi_id) return track.illusi_id;
 		const known = resolved_ids.get(track.uid);
 		if (known !== undefined) return known;
-		const id = await find_server_track_id(track);
+		const id = await find_server_track_id(track, contribute);
 		if (typeof id === 'string') resolved_ids.set(track.uid, id);
 		return id;
 	}
 
-	async function find_server_track_id(track: Track): PromiseResult<string> {
+	async function find_server_track_id(track: Track, contribute: boolean): PromiseResult<string> {
 		const row = encode_track(track, { now: Date.now(), title_is_catalog: true });
 		const artist = row.track.artists[0]?.name;
 		const resolved = await Illusi.resolve([{
@@ -217,6 +217,7 @@ export namespace Lyrics {
 		if (Illusi.is_error(resolved)) return resolved;
 		const match = resolved[track.uid];
 		if (match) return match;
+		if (!contribute) return generror('The server doesn\'t know the track', 'INFO', { track: small_track(track) });
 		// The same id on a retry, so the server applies the contribution once
 		const contributed = await Illusi.contribute(track_graph([row]), deterministic_uuid(`lyrics:${track.uid}`));
 		if (Illusi.is_error(contributed)) return contributed;
@@ -306,12 +307,17 @@ export namespace Lyrics {
 		return with_experimental_sync(track, genius.lyrics);
 	}
 
-	async function server_track_lyrics(track: Track): PromiseResult<TrackLyrics> {
+	export async function server_only_lyrics(track: Track): PromiseResult<TrackLyrics> {
+		return server_track_lyrics(track, false);
+	}
+
+	async function server_track_lyrics(track: Track, lookups = true): PromiseResult<TrackLyrics> {
 		if (Illusi.get_session() === null) return generror('Log in to Illusi to get lyrics', 'INFO', { track: small_track(track) });
-		const id = await server_track_id(track);
+		const id = await server_track_id(track, lookups);
 		if (typeof id !== 'string') return id;
 		let response: LyricsResponse | ResponseError = await Illusi.Tracks.lyrics(id);
 		if (Illusi.is_error(response)) return response;
+		if (!lookups) return response.lyrics === null ? generror('No lyrics found', 'INFO', { track: small_track(track) }) : to_track_lyrics(response.lyrics);
 		const pending: Action[] = [];
 		for (const action of response.actions ?? []) {
 			if (response.lyrics !== null || response.instrumental === true || (action.type !== 'CHECK_GENIUS' && action.type !== 'CHECK_YOUTUBE_MUSIC')) {

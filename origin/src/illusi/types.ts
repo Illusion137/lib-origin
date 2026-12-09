@@ -13,7 +13,7 @@ export type Ref = string;
 export type Cursor = string;
 
 export type ITunesExplicitness = 'explicit' | 'cleaned' | 'notExplicit';
-export type LyricsService = 'BINILYRICS' | 'LRCLIB' | 'UNISON' | 'QQMUSIC' | 'KUGOU' | 'LRCRED' | 'YOUTUBE_MUSIC' | 'GENIUS' | 'USER';
+export type LyricsService = 'BINILYRICS' | 'LRCLIB' | 'UNISON' | 'QQMUSIC' | 'KUGOU' | 'LRCRED' | 'YOUTUBE_MUSIC' | 'GENIUS' | 'USER' | 'ILLUSI';
 export type LyricsSyncType = 'NONE' | 'LINE' | 'WORD' | 'SYLLABLE';
 export type AlbumType = 'SINGLE' | 'ALBUM' | 'EP';
 export type InheritanceMode = 'INCLUDE' | 'EXCLUDE' | 'MASK' | 'INTERSECTION';

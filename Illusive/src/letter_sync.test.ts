@@ -53,6 +53,8 @@ describe('LetterSync', () => {
 		expect(LetterSync.letters_of('Don’t,')).toBe('don\'t');
 		expect(LetterSync.letters_of('10!')).toBe('ten');
 		expect(LetterSync.letters_of('(yeah)')).toBe('yeah');
+		expect(LetterSync.letters_of('Café')).toBe('cafe');
+		expect(LetterSync.letters_of('15?')).toBe('fifteen');
 		expect(LetterSync.letters_of('—')).toBe('');
 	});
 
@@ -149,5 +151,56 @@ describe('LetterSync', () => {
 		const alignment = alignment_for(LINES, LINES.map((_, i) => start(i)));
 		expect(LetterSync.place('Oh oh\nLa la la', alignment)).toBeNull();
 		expect(LetterSync.place(LINES.join('\n'), { ...alignment, loudness: base64(new Uint8Array(3)) })).toBeNull();
+	});
+
+	it('anchors on apostrophe-variant and 2-word Whisper runs, and handles unsung inline adlibs', () => {
+		const lines = [
+			'Don\'t stop running through the night (yeah, oh)',
+			'I\'m going home before the light',
+			'Shadows wander quietly past midnight',
+			'Thunder rolling somewhere far behind us',
+			'Painted windows glowing amber golden',
+			'Travelers remember every highway'
+		];
+		const sung_lines = lines.map(l => l.replace(/\s*\([^)]*\)/g, ''));
+		const starts = lines.map((_, i) => start(i));
+		// Whisper omits adlibs, drops apostrophes (`Dont`, `Im`), and drops every 3rd word in line 0
+		const heard_words: TrackAlignment['words']['words'] = [];
+		const base = alignment_for(sung_lines, starts);
+		sung_lines.forEach((line, i) => {
+			const ws = line.split(' ');
+			ws.forEach((w, k) => {
+				if (i === 0 && k % 3 === 2) return;
+				const word_start = starts[i] + k * 400;
+				const txt = w.replace('Don\'t', 'Dont').replace('I\'m', 'Im');
+				heard_words.push({ text: ` ${txt}`, start_ms: word_start, end_ms: word_start + 300, probability: 0.9 });
+			});
+		});
+		const alignment: TrackAlignment = { ...base, words: { model: 'w', words: heard_words } };
+		const synced = LetterSync.word_sync(lines.join('\n'), alignment)!;
+		expect(synced.sync_type).toBe('WORD');
+		expect(synced.lines[0].segments!.map(s => s.text).join('')).toBe(lines[0]);
+		expect(synced.lines[1].segments!.map(s => s.text).join('')).toBe(lines[1]);
+	});
+
+	it('word syncs shifted LRC lines with inline adlibs and partial Whisper coverage', () => {
+		const lines = [
+			'Morning rises over silver mountains (yeah)',
+			...LINES.slice(1)
+		];
+		const sung = lines.map(l => l.replace(' (yeah)', ''));
+		const alignment = alignment_for(sung, sung.map((_, i) => start(i)));
+		// Only ~35% of words heard by Whisper, and LRC timestamps shifted early by 900ms
+		const sparse_words = alignment.words.words.filter((_, i) => i % 3 === 0);
+		const sparse: TrackAlignment = { ...alignment, words: { model: 'w', words: sparse_words } };
+		const lined = {
+			sync_type: 'LINE' as const,
+			lines: lines.map((text, i) => ({ text, start_ms: start(i) - 900, end_ms: start(i) + 3000 }))
+		};
+		const synced = LetterSync.word_sync_lines(lined, sparse)!;
+		expect(synced).not.toBeNull();
+		expect(synced.sync_type).toBe('WORD');
+		expect(synced.lines[0].segments!.map(s => s.text).join('')).toBe(lines[0]);
+		expect(synced.lines[1].segments!.map(s => s.text).join('')).toBe(lines[1]);
 	});
 });
