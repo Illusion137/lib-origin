@@ -11,6 +11,7 @@ import { load_native_image_webp } from '@native/image_webp/image_webp';
 import { load_native_raw_to_png } from '@native/raw_to_png/raw_to_png';
 import { load_native_voice_synth } from '@native/voice_synth/voice_synth';
 import { load_native_document_picker } from '@native/document_picker/document_picker';
+import { load_native_lyrics_sync } from '@native/lyrics_sync/lyrics_sync';
 
 export interface ElectronIpcSender {
 	id: number;
@@ -46,6 +47,7 @@ export const electron_native_modules = {
 	raw_to_png: load_native_raw_to_png,
 	voice_synth: load_native_voice_synth,
 	document_picker: load_native_document_picker,
+	lyrics_sync: load_native_lyrics_sync,
 	sqlite: async () => (await import('@native/sqlite/sqlite.electron_main.ts')).electron_main_sqlite,
 	proxyfetch: async () => (await import('@native/proxyfetch/proxyfetch.electron_main.ts')).electron_main_proxyfetch
 } satisfies Record<string, ElectronNativeModuleLoader>;

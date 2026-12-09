@@ -17,6 +17,7 @@ import { load_native_docx_converter } from '@native/docx_converter/docx_converte
 import { load_native_voice_synth } from '@native/voice_synth/voice_synth';
 import { load_native_network } from '@native/network/network';
 import { load_native_alerts } from '@native/alerts/alerts';
+import { load_native_lyrics_sync } from '@native/lyrics_sync/lyrics_sync';
 
 export async function load_native_modules() {
 	await Promise.all([
@@ -38,6 +39,7 @@ export async function load_native_modules() {
 		load_native_docx_converter(),
 		load_native_voice_synth(),
 		load_native_network(),
-		load_native_alerts()
+		load_native_alerts(),
+		load_native_lyrics_sync()
 	]);
 }

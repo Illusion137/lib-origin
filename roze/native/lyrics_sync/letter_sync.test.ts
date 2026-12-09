@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LyricsLine, TrackAlignment } from '@origin/illusi/types';
-import { LetterSync } from './letter_sync';
+import { LetterSync } from 'react-native-everything-player/lyrics';
 
 const ALPHABET = '-aienoutsrmkldghybpwcvjzf\'qx';
 const FRAME_MS = 20;

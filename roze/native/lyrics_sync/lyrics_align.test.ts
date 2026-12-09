@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ParsedLyrics, TrackVocals } from '@origin/illusi/types';
-import { LyricsAlign } from './lyrics_align';
+import { LyricsAlign } from 'react-native-everything-player/lyrics';
 
 const LINES = [
 	'Morning rises over silver mountains',

@@ -11,11 +11,11 @@ import { Illusi } from '@origin/illusi/illusi';
 import { Genius } from '@origin/genius/genius';
 import type { LyricsPreloadedState } from '@origin/genius/types/Lyrics';
 import type { Action, LyricsLine, LyricsResponse, LyricsSyncType, ParsedLyrics, TrackAlignment, TrackVocals, UserLyricsBody } from '@origin/illusi/types';
-import { LetterSync } from './letter_sync';
 import { Prefs } from './prefs';
-import { LyricsAlign } from './lyrics_align';
+import { LyricsAlign } from 'react-native-everything-player/lyrics';
 import { IllusiActions } from './db/sync/illusi_actions';
 import { RequestQueue } from './db/sync/request_queue';
+import { load_native_lyrics_sync } from '@native/lyrics_sync/lyrics_sync';
 import { TrackMatch } from './track_match';
 import { server_service_ids, track_graph } from './db/sync/push';
 import { deterministic_uuid } from './db/v2/keys';
@@ -132,7 +132,8 @@ export namespace Lyrics {
 	async function letter_sync(track_id: string, lyrics: ParsedLyrics, duration_s: number | undefined, analysis: Analysis): Promise<ParsedLyrics | null | undefined> {
 		const alignment = await analysis.alignment(track_id);
 		if (alignment === null || !fits_track(alignment, duration_s)) return undefined;
-		return Prefs.get_pref('alignment_word_sync') ? LetterSync.word_sync(to_plain(lyrics), alignment) : LetterSync.line_sync(to_plain(lyrics), alignment);
+		const sync = await load_native_lyrics_sync();
+		return Prefs.get_pref('alignment_word_sync') ? await sync.letter_word_sync(to_plain(lyrics), alignment) : await sync.letter_line_sync(to_plain(lyrics), alignment);
 	}
 
 	/** Line timings (word timings too with `alignment_word_sync`) for plain lyrics from the track's vocals; synced lyrics are kept as they are */
@@ -143,7 +144,8 @@ export namespace Lyrics {
 		const vocals = await analysis.vocals(track_id);
 		if (vocals === null || !fits_track(vocals, duration_s)) return lyrics;
 		const plain = to_plain(lyrics);
-		return (LyricsAlign.can_hear(plain, vocals) ? LyricsAlign.heard_line_sync(plain, vocals)?.lyrics : LyricsAlign.line_sync(plain, vocals)) ?? lyrics;
+		const sync = await load_native_lyrics_sync();
+		return (await sync.can_hear(plain, vocals) ? await sync.heard_line_sync(plain, vocals) : await sync.vocal_line_sync(plain, vocals)) ?? lyrics;
 	}
 
 	/**
@@ -174,21 +176,23 @@ export namespace Lyrics {
 	 * Line synced lyrics with word timings from the track's alignment (with `alignment_word_sync`), else estimated from
 	 * its vocals unless `vocals` is false; null when Illusi has neither that fits.
 	 */
+	// eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
 	export async function vocal_word_sync<L extends LyricsLine>(track: Track, lyrics: LyricsAlign.Lined<L>, vocals_estimate = true): Promise<LyricsAlign.Lined<L> | null> {
 		if (lyrics.sync_type !== 'LINE' || Illusi.get_session() === null) return null;
 		const id = await server_track_id(track);
 		if (typeof id !== 'string') return null;
 		if (Prefs.get_pref('alignment_word_sync')) {
 			const alignment = await cached.alignment(id);
-			const aligned = alignment !== null && fits_track(alignment, track.duration) ? LetterSync.word_sync_lines(lyrics, alignment) : null;
+			const aligned = alignment !== null && fits_track(alignment, track.duration) ? await (await load_native_lyrics_sync()).letter_word_sync_lines(lyrics, alignment) : null;
 			if (aligned !== null) return aligned;
 		}
 		if (!vocals_estimate) return null;
 		const vocals = await cached.vocals(id);
-		return vocals === null || !fits_track(vocals, track.duration) ? null : LyricsAlign.word_sync(lyrics, vocals);
+		return vocals === null || !fits_track(vocals, track.duration) ? null : await (await load_native_lyrics_sync()).vocal_word_sync(lyrics, vocals);
 	}
 
 	/** Line synced lyrics with word timings from their syllables, or null when they aren't line synced */
+	// eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
 	export function syllable_word_sync<L extends LyricsLine>(lyrics: LyricsAlign.Lined<L>): LyricsAlign.Lined<L> | null {
 		return lyrics.sync_type === 'LINE' ? LyricsAlign.syllable_word_sync(lyrics) : null;
 	}
