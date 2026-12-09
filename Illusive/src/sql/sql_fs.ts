@@ -33,6 +33,7 @@ export namespace SQLfs {
 	export function lyrics_directory(item: string) { return document_directory(Constants.lyrics_archive_path) + forward_item(item); }
 	export function synced_lyrics_directory(item: string) { return document_directory(Constants.synced_lyrics_archive_path) + forward_item(item); }
 	export function audiobook_directory(item: string) { return document_directory(Constants.audiobooks_archive_path) + forward_item(item); }
+	export function animated_artwork_directory(item: string) { return document_directory(Constants.animated_artwork_archive_path) + forward_item(item); }
 
 	export async function recreate_directories() {
 		for (const dir of Constants.default_directories) {
@@ -74,7 +75,7 @@ export namespace SQLfs {
 	export async function mkdir(path: string) { await fs().make_directory(path); }
 	export async function info(path: string) { return await fs().get_info(path); }
 	export async function delete_item(path: string) {
-		if ([media_directory(''), thumbnail_directory(''), lyrics_directory('')].includes(path)) {
+		if ([media_directory(''), thumbnail_directory(''), lyrics_directory(''), animated_artwork_directory('')].includes(path)) {
 			return;
 		}
 		await fs().remove(path);

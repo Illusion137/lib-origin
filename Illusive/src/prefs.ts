@@ -174,6 +174,7 @@ export namespace Prefs {
 		new_releases_hide_unknowns: { default_value: false, current_value: false, type: 'BOOLEAN', visible: true, section: 'Visual', description: 'Hide all artists you\'ve never seen in New-Releases' } as BasePref<boolean, OtherPrefTypes>,
 		compact_playlists: { default_value: false, current_value: false, type: 'BOOLEAN', visible: true, section: 'Visual', description: 'Your playlists in the \'Playlists\' screen will become smaller' } as BasePref<boolean, OtherPrefTypes>,
 		album_track_tinting: { default_value: false, current_value: false, type: 'BOOLEAN', visible: true, section: 'Visual', description: 'Tints all tracks in a album a different color so that it is easier to differentiate' } as BasePref<boolean, OtherPrefTypes>,
+		animated_artwork: { default_value: true, current_value: true, type: 'BOOLEAN', visible: true, section: 'Visual', description: 'Show Apple Music animated covers on the full-screen player and Lock Screen when available' } as BasePref<boolean, OtherPrefTypes>,
 		only_play_downloaded: { default_value: false, current_value: false, type: 'BOOLEAN', visible: true, section: 'Interactions', description: 'Only play downloaded tracks (except searched ones)' } as BasePref<boolean, OtherPrefTypes>,
 		always_shuffle: { default_value: true, current_value: true, type: 'BOOLEAN', visible: true, section: 'Interactions', description: 'Always shuffle user-made playlists and library' } as BasePref<boolean, OtherPrefTypes>,
 		play_without_popup: { default_value: false, current_value: false, type: 'BOOLEAN', visible: true, section: 'Interactions', description: 'Prevents Audioplayer from popping up when playing a new queue' } as BasePref<boolean, OtherPrefTypes>,
@@ -182,6 +183,7 @@ export namespace Prefs {
 		auto_cache_lyrics: { default_value: false, current_value: false, type: 'BOOLEAN', visible: true, section: 'Automation', description: 'Download track lyrics whenever added to library' } as BasePref<boolean, OtherPrefTypes>,
 		use_track_shuffle_bias: { default_value: false, current_value: false, type: 'BOOLEAN', visible: true, section: 'Interactions', description: 'Enabled shuffle settings from Shuffler' } as BasePref<boolean, OtherPrefTypes>,
 		expensive_wifi_only: { default_value: true, current_value: true, type: 'BOOLEAN', visible: true, section: 'Data', description: 'Many expensive network based operations will only happen on WiFi' } as BasePref<boolean, OtherPrefTypes>,
+		animated_artwork_wifi_only: { default_value: true, current_value: true, type: 'BOOLEAN', visible: true, section: 'Data', description: 'Only fetch and cache animated album covers when connected to WiFi' } as BasePref<boolean, OtherPrefTypes>,
 		warmup_youtube: { default_value: false, current_value: false, type: 'BOOLEAN', visible: true, section: 'Data', description: 'Load YouTube Client on startup' } as BasePref<boolean, OtherPrefTypes>,
 		warmup_soundcloud: { default_value: false, current_value: false, type: 'BOOLEAN', visible: true, section: 'Data', description: 'Load Soundcloud Client on startup' } as BasePref<boolean, OtherPrefTypes>,
 
@@ -219,6 +221,14 @@ export namespace Prefs {
 		BIAS: async (mod: MMKVModule, pref_key: string, value: unknown) => await mod.set_string(pref_key, JSON.stringify(value as Bias))
 	};
 
+	const pref_change_listeners = new Set<(pref_key: PrefOptions) => void>();
+	export function subscribe_pref_changes(listener: (pref_key: PrefOptions) => void): () => void {
+		pref_change_listeners.add(listener);
+		return () => {
+			pref_change_listeners.delete(listener);
+		};
+	}
+
 	export async function load_prefs() {
 		const storage_user_uuid = await mmkv().get_string(user_uuid_key);
 		if (storage_user_uuid === null) await mmkv().set_string(user_uuid_key, user_uuid);
@@ -226,6 +236,11 @@ export namespace Prefs {
 	}
 	export async function save_pref<T extends PrefOptions>(pref_key: T, value: (typeof prefs)[T]['default_value']) {
 		await generic_save_pref<OtherPrefTypes, PrefOptions>(mmkv(), prefs, pref_key, value, illusi_pref_save_map);
+		for (const listener of pref_change_listeners) {
+			try {
+				listener(pref_key);
+			} catch { /* keep saving */ }
+		}
 	}
 	export async function reset_prefs() {
 		await generic_reset_prefs(mmkv(), [user_uuid_key], load_prefs);
