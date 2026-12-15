@@ -2,7 +2,7 @@ import * as Sentry from '@sentry/react-native';
 import { breadcrumb } from '@common/sentry_error_handler';
 import { catch_log } from '@common/utils/error_util';
 import { CookieJar } from '@common/utils/cookie_util';
-import { PoToken } from '@origin/youtube/potoken';
+import { PoTokenInspect } from '@origin/youtube/potoken_inspect';
 import { getHeaders, USER_AGENT as BGUTILS_USER_AGENT } from 'bgutils-js/utils';
 import { YouTubeDL } from '@origin/youtube/youtube_dl';
 import { artist_string } from '@illusive/illusive_utils';
@@ -49,8 +49,8 @@ function session_headers(name: string, session: YouTubeDL.SessionSnapshot) {
 	].join('\n');
 }
 
-function potoken_context(record: PoToken.MintRecord | undefined) {
-	const minter = record?.minter ?? PoToken.minter_diagnostics();
+function potoken_context(record: PoTokenInspect.MintRecord | undefined) {
+	const minter = record?.minter ?? PoTokenInspect.minter_diagnostics();
 	return {
 		po_token: record?.po_token,
 		content_binding: record?.content_binding,
@@ -76,10 +76,10 @@ function track_context(track: Track | undefined, video_id: string | undefined) {
 	return { uid: track.uid, title: track.title, artist: artist_string(track), youtube_id: track.youtube_id, matches_video: track.youtube_id === video_id };
 }
 
-async function report_bad_potoken(reason: string, video_id: string | undefined, record: PoToken.MintRecord | undefined, track: Track | undefined, details: Record<string, unknown> = {}) {
+async function report_bad_potoken(reason: string, video_id: string | undefined, record: PoTokenInspect.MintRecord | undefined, track: Track | undefined, details: Record<string, unknown> = {}) {
 	const snapshot = await YouTubeDL.debug_snapshot();
 	const sessions = 'error' in snapshot ? { snapshot_error: snapshot.error.message } : { potoken_session: session_report(snapshot.potoken_session), sabr_session: session_report(snapshot.sabr_session) };
-	const minter = record?.minter ?? PoToken.minter_diagnostics();
+	const minter = record?.minter ?? PoTokenInspect.minter_diagnostics();
 	const potoken = potoken_context(record);
 	const ytcfg = minter?.ytcfg;
 	const user_agents = user_agents_report('error' in snapshot ? undefined : snapshot);
@@ -116,10 +116,10 @@ async function report_bad_potoken(reason: string, video_id: string | undefined, 
 
 export function observe_potoken_failures(active_track: () => Track | undefined, track_player_user_agent: string): () => void {
 	player_user_agent = track_player_user_agent;
-	const report = (reason: string, video_id: string | undefined, record: PoToken.MintRecord | undefined, details?: Record<string, unknown>) => {
+	const report = (reason: string, video_id: string | undefined, record: PoTokenInspect.MintRecord | undefined, details?: Record<string, unknown>) => {
 		report_bad_potoken(reason, video_id, record, active_track(), details).catch(catch_log);
 	};
-	return PoToken.observe((event) => {
+	return PoTokenInspect.observe((event) => {
 		switch (event.type) {
 			case 'minter_created':
 				breadcrumb('potoken', 'minter created', { ttl: event.minter.estimated_ttl_secs, event_id: event.minter.event_id, global_name: event.minter.global_name, websafe_fallback: event.minter.has_websafe_fallback });
@@ -132,7 +132,7 @@ export function observe_potoken_failures(active_track: () => Track | undefined, 
 				report('rejected_by_server', event.content_binding, event.record, { attempt: event.attempt });
 				return;
 			case 'mint_failed':
-				report('mint_failed', event.content_binding, PoToken.last_mint(event.content_binding), { error: event.error });
+				report('mint_failed', event.content_binding, PoTokenInspect.last_mint(event.content_binding), { error: event.error });
 				return;
 			case 'minter_failed':
 				report('minter_failed', active_track()?.youtube_id, undefined, { error: event.error });
@@ -144,5 +144,5 @@ export function report_playback_error_potoken(data: unknown, track: Track | unde
 	const serialized = JSON.stringify(data);
 	if (!POTOKEN_ERROR_PATTERN.test(serialized)) return;
 	const video_id = track?.youtube_id;
-	report_bad_potoken('playback_error', video_id, video_id === undefined ? undefined : PoToken.last_mint(video_id), track, { playback_error: serialized }).catch(catch_log);
+	report_bad_potoken('playback_error', video_id, video_id === undefined ? undefined : PoTokenInspect.last_mint(video_id), track, { playback_error: serialized }).catch(catch_log);
 }

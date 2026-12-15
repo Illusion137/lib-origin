@@ -6,6 +6,7 @@ import { WebPoMinter } from "bgutils-js/webpo";
 import type { WebPoSignalOutput } from "bgutils-js/shared-types";
 import { YouTubeSession } from "@origin/youtube/session";
 import { PoToken } from "@origin/youtube/potoken";
+import { PoTokenInspect } from "@origin/youtube/potoken_inspect";
 import { WebPoCodec } from "@origin/youtube/webpo_codec";
 import { botguard_solver_config, type BotGuardWebPo, type BotGuardInnerData } from "@native/botguard_solver/botguard_solver.base";
 import { load_native_botguard } from "@native/botguard_solver/botguard_solver";
@@ -61,7 +62,7 @@ async function main__generate_and_validate_potoken() {
     const po_token = await minter.mintAsWebsafeString(VIDEO_ID);
     console.log("po_token:", po_token);
 
-    const structural_error = PoToken.inspect(po_token, VIDEO_ID);
+    const structural_error = PoTokenInspect.inspect(po_token, VIDEO_ID);
     if (structural_error !== undefined) throw new Error(`structural precheck failed: ${structural_error}`);
 
     const validation = WebPoCodec.validate_token(po_token, {
