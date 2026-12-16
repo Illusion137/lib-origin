@@ -19,7 +19,9 @@ function track_ytcfg_reads(ytcfg: Record<string, unknown>, reads: Set<string>): 
 type RequestInterceptor = (handler: (request: Request) => Promise<Response | undefined> | Response | undefined) => unknown;
 const { requestInterceptor } = jsdom as unknown as { requestInterceptor: RequestInterceptor };
 
+// * jsdom only reads the UA from resources.userAgent (a top-level userAgent option is ignored), and it's what subresource requests send
 const resources = {
+	userAgent: CHROME_USER_AGENT,
 	interceptors: [
 		requestInterceptor(async (request) => {
 			const cached = await cached_interpreter(request.url);
@@ -31,17 +33,27 @@ const resources = {
 
 const with_solve_lock = create_lock();
 
+// * BotGuard reads Date.prototype.toString() and flags a UTC/GMT zone (the default in most containers).
+// * Node applies process.env.TZ at runtime, so Date and Intl both switch. This is process-wide.
+const FALLBACK_TIMEZONE = 'America/New_York';
+function ensure_non_utc_timezone(): void {
+	const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	if (zone && !/^(UTC|GMT|UCT|Etc\/|Universal|Zulu|Greenwich)/i.test(zone)) return;
+	process.env.TZ = FALLBACK_TIMEZONE;
+}
+
 export const node_botguard_solver: BotGuardSolver = {
 	preload: async () => {
 		const dom = new JSDOM('<!DOCTYPE html><html><head><script>0</script></head><body></body></html>', { url: 'https://www.youtube.com', runScripts: 'dangerously' });
 		dom.window.close();
 	},
 	solve: (botguard_challenge, binding) => {
+		ensure_non_utc_timezone();
 		return with_solve_lock(async () => {
 			const bg_src = interpreter_url_of(botguard_challenge);
 			const interpreter_request = fetch_interpreter(bg_src);
 			const virtual_console = new VirtualConsole();
-			const dom = new JSDOM('<!DOCTYPE html><html lang="en"><head><title></title></head><body></body></html>', { url: 'https://www.youtube.com', referrer: 'https://www.youtube.com/', userAgent: CHROME_USER_AGENT, resources, runScripts: 'dangerously', virtualConsole: virtual_console });
+			const dom = new JSDOM('<!DOCTYPE html><html lang="en"><head><title></title></head><body></body></html>', { url: 'https://www.youtube.com', referrer: 'https://www.youtube.com/', resources, runScripts: 'dangerously', virtualConsole: virtual_console });
 
 			const diagnostics = botguard_solver_config.deep_diagnostics && 'webPoSignalOutput' in binding;
 			const ytcfg_reads = new Set<string>();
@@ -50,10 +62,6 @@ export const node_botguard_solver: BotGuardSolver = {
 			Object.assign(globalThis, { ...(botguard_challenge.ytcfg ? { yt: dom.window.yt } : {}), window: dom.window, document: dom.window.document, location: dom.window.location, origin: dom.window.origin });
 			for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent'] as const) {
 				(globalThis as Record<string, unknown>)[k] = (dom.window[k] as (...a: unknown[]) => unknown).bind(dom.window);
-			}
-
-			if (!('navigator' in globalThis)) {
-				Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true });
 			}
 
 			Object.defineProperty(dom.window.HTMLCanvasElement.prototype, 'getContext', { value: () => null, writable: true });
@@ -88,7 +96,7 @@ export const node_botguard_solver: BotGuardSolver = {
 				const botguard = await BotGuardClient.create({ program: botguard_challenge.program, globalName: botguard_challenge.global_name, globalObject: globalThis });
 
 				const botguard_response = 'webPoSignalOutput' in binding
-					? await botguard.snapshot(binding)
+					? await botguard.snapshot({ contentBinding: binding.contentBinding, webPoSignalOutput: binding.webPoSignalOutput })
 					: await botguard.snapshot({ contentBinding: binding });
 				if (diagnostics && 'webPoSignalOutput' in binding) {
 					const inner_data: BotGuardInnerData = { response: botguard_response_fields(botguard_response), ytcfg_reads: [...ytcfg_reads] };

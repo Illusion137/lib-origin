@@ -11761,8 +11761,8 @@ yocto-queue@^0.1.0:
   integrity sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==
 
 "youtubei.js@https://github.com/Illusion137/YouTube.js#SUPER":
-  version "18.1.0"
-  resolved "https://github.com/Illusion137/YouTube.js#3971c07ce24b804a7a21713ff1537400de8ba31e"
+  version "18.3.0"
+  resolved "https://github.com/Illusion137/YouTube.js#4665ef1dab40a056c3624729fd0216acf372602c"
   dependencies:
     "@bufbuild/protobuf" "^2.0.0"
     fflate "^0.8.2"

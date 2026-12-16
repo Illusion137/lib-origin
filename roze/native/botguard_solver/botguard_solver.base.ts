@@ -7,6 +7,7 @@ import { generror_catch, generror_fetch } from '@common/utils/error_util';
 
 export interface BotGuardWebPo {
 	webPoSignalOutput: WebPoSignalOutput;
+	contentBinding?: Types.BotGuardSessionTokenBinding | Types.BotGuardLogBinding;
 }
 
 export const botguard_solver_config = {

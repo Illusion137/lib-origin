@@ -15,7 +15,6 @@ import { YouTubeSession } from '@origin/youtube/session';
 import type { CookieJar } from '@common/utils/cookie_util';
 import { reinterpret_cast } from '@common/cast';
 import type { SabrStreamConfig } from 'googlevideo/sabr-stream';
-import { version as YOUTUBEI_VERSION } from 'youtubei.js/package.json';
 import { preload_native_botguard } from '@native/botguard_solver/botguard_solver';
 import { load_native_botguard } from '@native/botguard_solver/botguard_solver';
 
@@ -93,49 +92,6 @@ export namespace YouTubeDL {
 		await load_native_jseval();
 		await load_native_botguard();
 		return await YouTubeSession.get(session_opts(cookie), undefined, { retrieve_player: true, user_agent: SABR_PLAYER_USER_AGENT });
-	}
-
-	export interface SessionSnapshot {
-		client_name: string;
-		client_version: string;
-		user_agent?: string;
-		visitor_data?: string;
-		logged_in: boolean;
-		account_index: number;
-		lang: string;
-		player_id?: string;
-		signature_timestamp?: number;
-		cookie?: string;
-	}
-	export interface DebugSnapshot {
-		youtubei_version: string;
-		potoken_session: SessionSnapshot;
-		sabr_session: SessionSnapshot;
-	}
-
-	function session_snapshot(client: Innertube): SessionSnapshot {
-		const session = client.session;
-		return {
-			client_name: session.client_name,
-			client_version: session.client_version,
-			user_agent: session.user_agent ?? session.context.client.userAgent,
-			visitor_data: session.context.client.visitorData,
-			logged_in: session.logged_in,
-			account_index: session.account_index,
-			lang: session.lang,
-			player_id: session.player?.player_id,
-			signature_timestamp: session.player?.signature_timestamp,
-			cookie: session.cookie
-		};
-	}
-
-	export async function debug_snapshot(): PromiseResult<DebugSnapshot> {
-		try {
-			const [potoken_client, sabr_client] = await Promise.all([get_innertube_client(), get_sabr_client()]);
-			return { youtubei_version: YOUTUBEI_VERSION, potoken_session: session_snapshot(potoken_client), sabr_session: session_snapshot(sabr_client) };
-		} catch (error) {
-			return generror_catch(error, 'Failed to snapshot YouTube sessions', 'LOW');
-		}
 	}
 
 	export function get_chapters(info: VideoInfo) {

@@ -5,7 +5,6 @@ import { red, green, yellow } from "colors";
 import { SabrStream } from "googlevideo/sabr-stream";
 import { EnabledTrackTypes } from "googlevideo/utils";
 import { YouTubeDL } from "@origin/youtube/youtube_dl";
-import { PoTokenInspect } from "@origin/youtube/potoken_inspect";
 import { WebPoCodec } from "@origin/youtube/webpo_codec";
 import { milliseconds_of } from "@common/utils/util";
 
@@ -92,13 +91,6 @@ app.get('/validate_potoken/:id', async (req, res) => {
     if (typeof body?.po_token !== "string") {
         console.log(red("BAD: missing po_token"));
         res.status(400).send("BAD");
-        return;
-    }
-
-    const precheck_error = PoTokenInspect.inspect(body.po_token, video_id);
-    if (precheck_error !== undefined) {
-        console.log(red(`PRECHECK FAILED: ${precheck_error}`));
-        res.status(422).send(`PRECHECK FAILED: ${precheck_error}`);
         return;
     }
 
