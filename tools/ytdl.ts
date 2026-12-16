@@ -6,9 +6,7 @@ import path from 'path';
 import { YouTubeDL } from "@origin/youtube/youtube_dl";
 import { load_native_sabr_downloader, sabr_downloader } from "@native/sabr_downloader/sabr_downloader";
 import { gen_uuid } from "@common/utils/util";
-import { Logger, LogLevel } from 'googlevideo/utils';
 // import { refetch_env } from '@common/set_env_cookies';
-Logger.getInstance().setLogLevels(LogLevel.ALL);
 
 const is_win = process.platform === "win32";
 const output_folder = is_win ? "C:/Users/raygo/Music/ytdl/" : "/Users/illusion/ytdl_out/";
@@ -52,17 +50,17 @@ async function ytdl_main__() {
     console.log(green(`Cookie present: ${!!sabr_params.cookie}`))
 
     const duration_ms = sabr_params.formats?.[0]?.approxDurationMs ?? 0;
-    // const progress_bar = new cli_progress.SingleBar({}, cli_progress.Presets.shades_classic);
-    // progress_bar.start(100, 0);
+    const progress_bar = new cli_progress.SingleBar({}, cli_progress.Presets.shades_classic);
+    progress_bar.start(100, 0);
 
     await sabr_downloader().download_sabr(
         sabr_params,
         output_path,
-        (progress) => console.log(progress)
+        (progress) => progress_bar.update(Math.round(progress * 100))
     );
 
-    // progress_bar.update(100);
-    // progress_bar.stop();
+    progress_bar.update(100);
+    progress_bar.stop();
     console.log(green(`Saved to: ${output_path}`));
     void duration_ms;
 }
