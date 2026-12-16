@@ -116,6 +116,10 @@ export namespace PoToken {
 		return integrity_minter.minter;
 	}
 
+	export function has_cached_minter(): boolean {
+		return minter_cache.get() !== undefined;
+	}
+
 	let minter_build: PromiseResult<WebPoMinter> | undefined;
 	export function fetch_minter(botguard_manager: BotGuardManager): PromiseResult<WebPoMinter> {
 		const cached = minter_cache.get();
