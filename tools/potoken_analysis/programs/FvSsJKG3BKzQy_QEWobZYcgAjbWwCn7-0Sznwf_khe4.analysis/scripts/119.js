@@ -1,0 +1,1 @@
+0,function(h,G,K,k,U,A,R,a,p,W){for(W=95;W!=77;)W==95?W=ax(G,4,49,true,false,q)?77:18:W==18&&(A=$a(100,3,2,h.j),k=A.K6,K=A.L6,p=A.C6,R=A.F,U=R[P],a=U==0?new p[K]:U==1?new p[K](R[0]):U==2?new p[K](R[0],R[1]):U==3?new p[K](R[0],R[1],R[2]):U==4?new p[K](R[0],R[1],R[2],R[3]):2(),w(k,h,a),W=77)}

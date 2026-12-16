@@ -9,13 +9,15 @@ import { retry_result } from '@common/utils/retry_util';
 import type { ClientInfo, ReloadPlaybackContext } from 'googlevideo/protos';
 import { jseval, load_native_jseval } from '@native/jseval/jseval';
 import { createColdStartToken } from 'bgutils-js/webpo';
+import { u8ToBase64 } from 'bgutils-js/utils';
 import { PoToken, type PoTokenResult } from './potoken';
 import type { SabrFormat } from 'googlevideo/shared-types';
 import { YouTubeSession } from '@origin/youtube/session';
 import type { CookieJar } from '@common/utils/cookie_util';
 import { reinterpret_cast } from '@common/cast';
 import type { SabrStreamConfig } from 'googlevideo/sabr-stream';
-import { version as YOUTUBEI_VERSION } from 'youtubei.js/package.json';
+import { preload_native_botguard } from '@native/botguard_solver/botguard_solver';
+import { load_native_botguard } from '@native/botguard_solver/botguard_solver';
 
 export type VideoInfo = Awaited<ReturnType<Innertube['getInfo']>>;
 export interface ExtendedSabrStreamConfig extends SabrStreamConfig {
@@ -71,6 +73,13 @@ export namespace YouTubeDL {
 		YouTubeSession.preload_cookies(cookie);
 	}
 
+	// * Also starts the minter build, not awaited, so the first real token is ready by the stream's first protection status
+	// * (a token later than that costs a server-ordered 2s backoff)
+	export async function preload_botguard() {
+		get_innertube_client().then(client => PoToken.fetch_minter(client.botguard)).catch(catch_error_log);
+		await preload_native_botguard();
+	}
+
 	function session_opts(cookie?: string): YouTubeSession.Opts {
 		const resolved = cookie ?? preloaded_cookies;
 		if (resolved === undefined) return {};
@@ -79,55 +88,14 @@ export namespace YouTubeDL {
 
 	export async function get_innertube_client(client_type?: ClientType, cookie?: string): Promise<Innertube> {
 		await load_native_jseval();
+		await load_native_botguard();
 		return await YouTubeSession.get(session_opts(cookie), client_type, { retrieve_player: true });
 	}
 
 	async function get_sabr_client(cookie?: string): Promise<Innertube> {
 		await load_native_jseval();
+		await load_native_botguard();
 		return await YouTubeSession.get(session_opts(cookie), undefined, { retrieve_player: true, user_agent: SABR_PLAYER_USER_AGENT });
-	}
-
-	export interface SessionSnapshot {
-		client_name: string;
-		client_version: string;
-		user_agent?: string;
-		visitor_data?: string;
-		logged_in: boolean;
-		account_index: number;
-		lang: string;
-		player_id?: string;
-		signature_timestamp?: number;
-		cookie?: string;
-	}
-	export interface DebugSnapshot {
-		youtubei_version: string;
-		potoken_session: SessionSnapshot;
-		sabr_session: SessionSnapshot;
-	}
-
-	function session_snapshot(client: Innertube): SessionSnapshot {
-		const session = client.session;
-		return {
-			client_name: session.client_name,
-			client_version: session.client_version,
-			user_agent: session.user_agent ?? session.context.client.userAgent,
-			visitor_data: session.context.client.visitorData,
-			logged_in: session.logged_in,
-			account_index: session.account_index,
-			lang: session.lang,
-			player_id: session.player?.player_id,
-			signature_timestamp: session.player?.signature_timestamp,
-			cookie: session.cookie
-		};
-	}
-
-	export async function debug_snapshot(): PromiseResult<DebugSnapshot> {
-		try {
-			const [potoken_client, sabr_client] = await Promise.all([get_innertube_client(), get_sabr_client()]);
-			return { youtubei_version: YOUTUBEI_VERSION, potoken_session: session_snapshot(potoken_client), sabr_session: session_snapshot(sabr_client) };
-		} catch (error) {
-			return generror_catch(error, 'Failed to snapshot YouTube sessions', 'LOW');
-		}
 	}
 
 	export function get_chapters(info: VideoInfo) {
@@ -195,8 +163,10 @@ export namespace YouTubeDL {
 
 	async function resolve_sabr_info_attempt(video_id: string): Promise<ExtendedSabrStreamConfig | ResponseError> {
 		video_id = urlid(video_id, 'youtube.com/', 'playlist?list=', 'watch?v=', /&.+/);
+		const minter_cached = PoToken.has_cached_minter();
+		let ready_potoken: Uint8Array | undefined;
+		const potoken_fetch = fetch_potoken_bytes(video_id).then((bytes) => { ready_potoken = bytes; }).catch(catch_error_log);
 		const client = await get_sabr_client();
-		fetch_potoken(video_id).catch(catch_error_log);
 
 		const player_response = await make_player_request(client, video_id);
 		const playability_status = player_response.playability_status;
@@ -227,13 +197,15 @@ export namespace YouTubeDL {
 			clientVersion: ctx.clientVersion
 		};
 
+		if (!minter_cached) await potoken_fetch;
+
 		let mint_requests = 0;
 		return {
 			videoId: video_id,
 			serverAbrStreamingUrl: sabr_server_url,
 			videoPlaybackUstreamerConfig: video_playback_ustreamer_config,
 			formats: all_formats,
-			poToken: generate_placeholder_potoken(video_id),
+			poToken: ready_potoken !== undefined && ready_potoken.length > 0 ? u8ToBase64(ready_potoken, true) : generate_placeholder_potoken(video_id),
 			clientInfo: client_info,
 			cookie: client.session.cookie,
 			duration: player_response.video_details?.duration ?? 0,

@@ -1,0 +1,1 @@
+MC=function(I,l,x,d,Z){for(Number(undefined)===NaN;I.length==3;void true){for(x=0;x<3;x++)l[x]+=I[x];Z=[13,8,13,12,16,5,3,10,15];{d=0;while(d<9)l[3](l,d%3,Z[d]),d++}if(null!=false)break}}

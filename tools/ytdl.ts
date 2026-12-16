@@ -18,8 +18,8 @@ async function ytdl_main__() {
         return;
     }
     // await refetch_env();
-    YouTubeDL.preload_cookies();
-    await load_native_sabr_downloader();
+    // YouTubeDL.preload_cookies();
+    await Promise.all([load_native_sabr_downloader(), YouTubeDL.preload_botguard()]);
 
     const sabr_params = await TimeLog.log_fn_async(
         green("RESOLVED SABR URL"),
@@ -56,7 +56,7 @@ async function ytdl_main__() {
     await sabr_downloader().download_sabr(
         sabr_params,
         output_path,
-        (progress) => progress_bar.update(Math.floor(progress * 100))
+        (progress) => progress_bar.update(Math.round(progress * 100))
     );
 
     progress_bar.update(100);

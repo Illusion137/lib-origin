@@ -9,7 +9,7 @@ export async function refetch_env() {
 	}
 	for (const [env_name, host_name] of Object.entries(cookie_jar_env_urls)) {
 		const jar = all_cookies[host_name];
-		process.env[env_name] = jar.toString();
-		await modify_env(env_name, jar.toString());
+		process.env[env_name] = jar?.toString() ?? '';
+		await modify_env(env_name, jar?.toString() ?? '');
 	}
 }

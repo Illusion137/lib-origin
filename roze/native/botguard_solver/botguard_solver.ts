@@ -12,6 +12,11 @@ export async function load_native_botguard(): Promise<BotGuardSolver> {
 	return await botguard_solver_module.load();
 }
 
+export async function preload_native_botguard(): Promise<void> {
+	const solver = await botguard_solver_module.load();
+	await solver?.preload?.();
+}
+
 export function botguard_solver(): BotGuardSolver {
 	return botguard_solver_module.get();
 }

@@ -5,7 +5,7 @@ import { red, green, yellow } from "colors";
 import { SabrStream } from "googlevideo/sabr-stream";
 import { EnabledTrackTypes } from "googlevideo/utils";
 import { YouTubeDL } from "@origin/youtube/youtube_dl";
-import { PoToken } from "@origin/youtube/potoken";
+import { WebPoCodec } from "@origin/youtube/webpo_codec";
 import { milliseconds_of } from "@common/utils/util";
 
 const app = express();
@@ -94,12 +94,13 @@ app.get('/validate_potoken/:id', async (req, res) => {
         return;
     }
 
-    const precheck_error = PoToken.inspect(body.po_token, video_id);
-    if (precheck_error !== undefined) {
-        console.log(red(`PRECHECK FAILED: ${precheck_error}`));
-        res.status(422).send(`PRECHECK FAILED: ${precheck_error}`);
+    const validation = WebPoCodec.validate_token(body.po_token);
+    if (!validation.ok || !validation.decoded) {
+        console.log(red(`PRECHECK FAILED: ${validation.error ?? "unparseable"}`));
+        res.status(422).send(`PRECHECK FAILED: ${validation.error ?? "unparseable"}`);
         return;
     }
+    console.log(green(`DECODED: integrityToken=${validation.decoded.integrityToken.length}B (identifier not verifiable server-side: per-session key)`));
 
     const status = await probe(video_id, body.po_token);
     if (status === 1) {

@@ -1,0 +1,104 @@
+{
+  "interpreter_hash": "FvSsJKG3BKzQy_QEWobZYcgAjbWwCn7-0Sznwf_khe4",
+  "content_hash": "16d8194ae667ec74",
+  "captured_at": "2026-12-03T22:20:59.348Z",
+  "bg_response_length": {
+    "node": 4576,
+    "real": 2016
+  },
+  "environment_comparison": {
+    "identical": 24,
+    "equivalent": 12,
+    "differ": 1,
+    "total": 37
+  },
+  "node_environment": {
+    "performance": {
+      "now": "[fn]",
+      "timeOrigin": 1796336454763.289,
+      "memory": "{\"jsHeapSizeLimit\":3760000000,\"totalJSHeapSize\":10000000,\"usedJSHeapSize\":10000000}",
+      "getEntriesByType": "[fn]"
+    },
+    "document": {
+      "readyState": "complete",
+      "hidden": false,
+      "body": "{}",
+      "createElement": "[fn]",
+      "location": "{\"href\":\"https://www.youtube.com/\",\"origin\":\"https://www.youtube.com\",\"protocol\":\"https:\",\"host\":\"www.youtube.com\",\"hostname\":\"www.youtube.com\",\"port\":\"\",\"pathname\":\"/\",\"search\":\"\",\"hash\":\"\"}",
+      "createTextNode": "[fn]",
+      "addEventListener": "[fn]",
+      "defaultView": "[unserializable]",
+      "documentElement": "{}",
+      "URL": "https://www.youtube.com/",
+      "hasFocus": "[fn]",
+      "getElementsByTagName": "[fn]"
+    },
+    "navigator": {
+      "webdriver": false,
+      "platform": "MacIntel",
+      "connection": "{\"effectiveType\":\"4g\",\"rtt\":0,\"downlink\":10,\"saveData\":false,\"type\":\"wifi\",\"onchange\":null}",
+      "mediaDevices": "{\"ondevicechange\":null}",
+      "hardwareConcurrency": 8,
+      "maxTouchPoints": 0,
+      "keyboard": "{}",
+      "doNotTrack": null,
+      "plugins": "{\"length\":0}",
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "language": "en-US",
+      "languages": "[\"en-US\",\"en\"]",
+      "deviceMemory": 8,
+      "gpu": "{\"wgslLanguageFeatures\":{\"size\":0}}",
+      "userActivation": "{\"isActive\":true,\"hasBeenActive\":true}"
+    },
+    "date": {
+      "getTimezoneOffset": 420
+    },
+    "location": {
+      "ancestorOrigins": "{\"length\":0}"
+    }
+  },
+  "real_environment": {
+    "performance": {
+      "now": "[fn]",
+      "timeOrigin": 1796336456695.4,
+      "memory": "{}",
+      "getEntriesByType": "[fn]"
+    },
+    "document": {
+      "readyState": "complete",
+      "hidden": false,
+      "body": "{\"__shady\":{},\"productData\":{}}",
+      "createElement": "[fn]",
+      "location": "{\"ancestorOrigins\":{},\"href\":\"https://www.youtube.com/\",\"origin\":\"https://www.youtube.com\",\"protocol\":\"https:\",\"host\":\"www.youtube.com\",\"hostname\":\"www.youtube.com\",\"port\":\"\",\"pathname\":\"/\",\"search\":\"",
+      "createTextNode": "[fn]",
+      "addEventListener": "[fn]",
+      "defaultView": "[unserializable]",
+      "documentElement": "{\"__styleInfo\":{\"B\":{\"start\":0,\"end\":0,\"previous\":null,\"parent\":null,\"rules\":[],\"parsedCssText\":\"\",\"cssText\":\"\",\"atRule\":false,\"type\":0,\"keyframesName\":\"\",\"selector\":\"\",\"parsedSelector\":\"\"},\"placehold",
+      "URL": "https://www.youtube.com/",
+      "hasFocus": "[fn]",
+      "getElementsByTagName": "[fn]"
+    },
+    "navigator": {
+      "platform": "MacIntel",
+      "connection": "{}",
+      "mediaDevices": "{}",
+      "hardwareConcurrency": 8,
+      "maxTouchPoints": 0,
+      "keyboard": "{}",
+      "doNotTrack": null,
+      "plugins": "{}",
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "language": "en-US",
+      "languages": "[\"en-US\"]",
+      "deviceMemory": 8,
+      "gpu": "{}",
+      "userActivation": "{}"
+    },
+    "date": {
+      "getTimezoneOffset": 420
+    },
+    "location": {
+      "ancestorOrigins": "{}"
+    }
+  }
+}

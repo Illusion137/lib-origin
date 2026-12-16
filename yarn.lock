@@ -6959,10 +6959,10 @@ globrex@^0.1.2:
   resolved "https://registry.yarnpkg.com/globrex/-/globrex-0.1.2.tgz#dd5d9ec826232730cd6793a5e33a9302985e6098"
   integrity sha512-uHJgbwAMwNFf5mLst7IWLNg14x1CkeqglJb/K3doi4dw6q2IvAAmM/Y81kevy83wP+Sst+nutFTYOGg3d1lsxg==
 
-googlevideo@^5.0.1:
-  version "5.0.1"
-  resolved "https://registry.yarnpkg.com/googlevideo/-/googlevideo-5.0.1.tgz#c3ad7d704d568c91384730233d6adac1dc7aa8be"
-  integrity sha512-jbQtretPuwNXUJzjUUaIap6z8cFGMu1tnUi02bhCgcENPoAUQvi4KRRVKFvseZSiDVJ0ocU7gCY2cAfWrwDS9g==
+googlevideo@^5.2.0:
+  version "5.2.0"
+  resolved "https://registry.yarnpkg.com/googlevideo/-/googlevideo-5.2.0.tgz#d82c5cdb4a101c4a10f9cabee316c88b7f94672a"
+  integrity sha512-Hwm8+wSyBs3JDgq2m4x7LHRs0muhKTUKKN+0C/hwQ2YaOnzy91IHjfGY43uED2uhT6sIlkABDNkZ5JyNi7svWQ==
   dependencies:
     "@bufbuild/protobuf" "^2.16.0"
 
@@ -12390,8 +12390,8 @@ yocto-queue@^0.1.0:
   integrity sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==
 
 "youtubei.js@https://github.com/Illusion137/YouTube.js#SUPER":
-  version "18.1.0"
-  resolved "https://github.com/Illusion137/YouTube.js#3971c07ce24b804a7a21713ff1537400de8ba31e"
+  version "18.3.0"
+  resolved "https://github.com/Illusion137/YouTube.js#4665ef1dab40a056c3624729fd0216acf372602c"
   dependencies:
     "@bufbuild/protobuf" "^2.0.0"
     fflate "^0.8.2"
