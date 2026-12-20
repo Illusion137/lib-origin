@@ -66,9 +66,7 @@ export async function warmup_client() {
 	}
 }
 
-export async function illusi_startup(version: string, play_tracks: typeof GLOBALS.global_var.play_tracks, set_theme: typeof GLOBALS.global_var.set_theme, bottom_alert: typeof GLOBALS.global_var.bottom_alert, on_finish_essentials: () => {
-
-}) {
+export async function illusi_startup(version: string, play_tracks: typeof GLOBALS.global_var.play_tracks, set_theme: typeof GLOBALS.global_var.set_theme, bottom_alert: typeof GLOBALS.global_var.bottom_alert, on_finish_essentials: () => void) {
 	const startup_t0 = Date.now();
 	const phase_timings: [string, number][] = [];
 	let last_phase_ms = 0;
