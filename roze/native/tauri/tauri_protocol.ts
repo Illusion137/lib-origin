@@ -1,0 +1,1 @@
+export const TAURI_INTERNALS_KEY = '__TAURI_INTERNALS__';

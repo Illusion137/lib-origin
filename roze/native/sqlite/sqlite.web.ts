@@ -63,9 +63,19 @@ function wrap_sql_js_client(client: Database): RawSQLiteConnection {
 	};
 }
 
-export async function create_web_sqlite(): Promise<SQLiteModule> {
+let bundled_wasm: Uint8Array | undefined;
+
+export function provide_sql_js_wasm(wasm: Uint8Array) {
+	bundled_wasm = wasm;
+}
+
+export async function create_web_sqlite({ require_bundled_wasm = false } = {}): Promise<SQLiteModule> {
+	if (require_bundled_wasm && bundled_wasm === undefined) throw new Error('sql.js wasm was not provided; call provide_sql_js_wasm before loading sqlite');
+	const sql_js_config = bundled_wasm !== undefined
+		? { wasmBinary: bundled_wasm as unknown as ArrayBuffer }
+		: { locateFile: (file: string) => `https://cdn.jsdelivr.net/npm/sql.js@${SQL_JS_VERSION}/dist/${file}` };
 	const [SQL, idb]: [SqlJsStatic, IDBDatabase] = await Promise.all([
-		initSqlJs({ locateFile: file => `https://cdn.jsdelivr.net/npm/sql.js@${SQL_JS_VERSION}/dist/${file}` }),
+		initSqlJs(sql_js_config),
 		open_idb()
 	]);
 	const stored = await load_stored_databases(idb);
@@ -95,12 +105,22 @@ export async function create_web_sqlite(): Promise<SQLiteModule> {
 		const db = new SQL.Database(stored.get(key));
 		const entry: PersistedDatabase = { key, db, dirty: !stored.has(key), schema_version: schema_version(db) };
 		db.updateHook(() => { entry.dirty = true; });
+		const close = db.close.bind(db);
+		db.close = () => {
+			opened.delete(key);
+			const saved = flush(entry);
+			close();
+			saved.catch(console.error);
+		};
 		opened.set(key, entry);
 		return db;
 	};
 
 	return {
-		open_database: (name, location) => drizzle(open(name, location)) as unknown as DrizzleDB,
+		open_database: (name, location) => {
+			const client = open(name, location);
+			return Object.assign(drizzle(client), { $client: client }) as unknown as DrizzleDB;
+		},
 		open_raw_connection: (name, location) => wrap_sql_js_client(open(name, location)),
 		wrap_client: client => wrap_sql_js_client(client)
 	};

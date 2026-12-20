@@ -5,10 +5,22 @@ import { sql, type SQL } from 'drizzle-orm';
 interface BetterSqliteClient {
 	prepare: (source: string) => { all: (...params: unknown[]) => SQLiteRow[]; run: (...params: unknown[]) => unknown };
 	exec: (source: string) => unknown;
+	pragma: (source: string) => unknown;
+}
+
+interface SqlJsClient {
+	exec: (source: string) => unknown;
+	export: () => Uint8Array;
 }
 
 function is_better_sqlite(client: unknown): client is BetterSqliteClient {
-	return typeof (client as BetterSqliteClient).prepare === 'function' && typeof (client as BetterSqliteClient).exec === 'function';
+	const candidate = client as Partial<BetterSqliteClient> | undefined;
+	return typeof candidate?.prepare === 'function' && typeof candidate.exec === 'function' && typeof candidate.pragma === 'function';
+}
+
+function is_sql_js(client: unknown): client is SqlJsClient {
+	const candidate = client as Partial<SqlJsClient> | undefined;
+	return typeof candidate?.exec === 'function' && typeof candidate.export === 'function';
 }
 
 interface ReactiveClient {
@@ -35,7 +47,8 @@ let transaction_tail: Promise<unknown> = Promise.resolve();
 export async function transaction<T>(instance: DrizzleDB, fn: (tx: DrizzleDB) => Promise<T>): Promise<T> {
 	const run = async () => {
 		const client: unknown = instance.$client;
-		if (!is_better_sqlite(client)) {
+		// Synchronous drivers: drizzle's own transaction() would commit before an async fn finishes
+		if (!is_better_sqlite(client) && !is_sql_js(client)) {
 			const result = await instance.transaction(async tx => fn(tx as unknown as DrizzleDB));
 			// op-sqlite only notifies reactive queries (like the playlists screen's) from its own transaction API
 			await (client as ReactiveClient).flushPendingReactiveQueries?.();

@@ -13,7 +13,8 @@ const ${native_name}_module = define_native_module<${native_iname}>("${native_na
 	WEB: null,
 	NODE: async () => (await import("./${native_name}.node.ts")).node_${native_name},
 	REACT_NATIVE: async () => (await import("./${native_name}.mobile.ts")).mobile_${native_name},
-	ELECTRON_RENDERER: async () => await (await import("../electron/electron_renderer.ts")).load_electron_native<${native_iname}>("${native_name}")
+	ELECTRON_RENDERER: async () => await (await import("../electron/electron_renderer.ts")).load_electron_native<${native_iname}>("${native_name}"),
+	TAURI: null
 });
 
 export async function load_native_${native_name}(): Promise<${native_iname}> {
