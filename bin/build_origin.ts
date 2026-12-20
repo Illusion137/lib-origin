@@ -40,7 +40,7 @@ const ignore_name_suffixes: string[] = [
     ".epub",
 ];
 function keep_file(src: string, root: string): boolean {
-    const relative = path.relative(root, src);
+    const relative = path.relative(root.replace(/\\/g, "/"), src.replace(/\\/g, "/"));
     if (relative === "") return true;
     const segments = relative.split(/[\\/]/).filter(segment => segment.length !== 0);
     if (ignore_top_level_prefixes.some(prefix => segments[0].startsWith(prefix))) return false;
