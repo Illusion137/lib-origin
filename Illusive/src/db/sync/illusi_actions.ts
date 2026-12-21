@@ -64,11 +64,17 @@ export namespace IllusiActions {
 	/** Tracks with an upload queued or running: every pull asks again until the server has the file */
 	const uploading = new Set<string>();
 
+	/**
+	 * Actions this client no longer answers. The server fetches Genius itself, so an older server's CHECK_GENIUS is
+	 * dropped here rather than queued; its token just expires.
+	 */
+	const IGNORED: ReadonlySet<Action['type']> = new Set(['CHECK_GENIUS']);
+
 	/** Runs the actions one after another in the background; callers never wait on them */
 	export function handle(actions: Action[] | undefined) {
 		if (actions === undefined || actions.length === 0) return;
 		const upload = actions.filter((action): action is ActionOf<'UPLOAD_MEDIA'> => action.type === 'UPLOAD_MEDIA' && !uploading.has(action.track_id));
-		const rest = actions.filter(action => action.type !== 'UPLOAD_MEDIA');
+		const rest = actions.filter(action => action.type !== 'UPLOAD_MEDIA' && !IGNORED.has(action.type));
 		for (const action of upload) uploading.add(action.track_id);
 		if (upload.length > 0) {
 			uploads = uploads.then(async () => run(upload, UPLOAD_TIMEOUT_MS)).catch(catch_log)
@@ -95,7 +101,6 @@ export namespace IllusiActions {
 			await bounded(Illusi.handle_actions([action], {
 				UPLOAD_MEDIA: async action => upload_media(action).catch(catch_log),
 				RESEARCH_TRACK: async action => research_track(action).catch(catch_log),
-				CHECK_GENIUS: async action => check_genius(action).catch(catch_log),
 				CHECK_YOUTUBE_MUSIC: async action => check_youtube_music(action).catch(catch_log),
 				FETCH_NEW_RELEASES: async action => fetch_new_releases(action).catch(catch_log)
 			}), timeout_ms, action.type);
@@ -159,23 +164,6 @@ export namespace IllusiActions {
 			? await RequestQueue.send('track_research_not_found', action)
 			: await RequestQueue.send('track_research', action, service_id);
 		if (result !== null && Illusi.is_error(result)) catch_log(result.error);
-	}
-
-	/** Finds the song on Genius and hands the server its page state; resolves with the server's lyrics, if any */
-	export async function check_genius(action: ActionOf<'CHECK_GENIUS'>): Promise<LyricsResponse | null> {
-		const track = await local_track(action.track_id);
-		const hits = await Origin.Genius.search_songs(action.query, {});
-		const hit = 'error' in hits ? undefined : TrackMatch.best(hits, h => ({ title: h.result.title, artists: h.result.artist_names }), track);
-		const state = hit === undefined ? undefined : await Origin.Genius.get_lyrics_preloaded_state(hit.result, {});
-		const result = state === undefined || 'error' in state
-			? await RequestQueue.send('genius_not_found', action)
-			: await RequestQueue.send('genius', action, state);
-		if (result === null) return null;
-		if (Illusi.is_error(result)) {
-			catch_log(result.error);
-			return null;
-		}
-		return result;
 	}
 
 	/** Fetches YouTube Music's lyrics for the track (searching for its video when the server has none) */

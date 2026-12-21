@@ -29,8 +29,8 @@ function token(exp_ms: number): string {
 	const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
 	return `${part({ alg: 'HS256' })}.${part({ exp: Math.floor(exp_ms / 1000) })}.sig`;
 }
-function genius_action(exp_ms: number): ActionOf<'CHECK_GENIUS'> {
-	return { type: 'CHECK_GENIUS', token: token(exp_ms), track_id: 'ill', query: 'song' } as ActionOf<'CHECK_GENIUS'>;
+function youtube_action(exp_ms: number): ActionOf<'CHECK_YOUTUBE_MUSIC'> {
+	return { type: 'CHECK_YOUTUBE_MUSIC', token: token(exp_ms), track_id: 'ill', query: 'song' } as ActionOf<'CHECK_YOUTUBE_MUSIC'>;
 }
 
 let ex: DrizzleDB;
@@ -49,17 +49,17 @@ afterEach(() => {
 describe('RequestQueue', () => {
 	it('stores requests that fail on the network and sends them in order later', async () => {
 		const later = Date.now() + 60_000;
-		const send = vi.spyOn(Illusi.Ingest, 'genius_not_found').mockResolvedValue(offline());
-		expect(await RequestQueue.send('genius_not_found', genius_action(later))).toBeNull();
+		const send = vi.spyOn(Illusi.Ingest, 'youtube_music_not_found').mockResolvedValue(offline());
+		expect(await RequestQueue.send('youtube_music_not_found', youtube_action(later))).toBeNull();
 		const report = vi.spyOn(Illusi.Backpack, 'report').mockResolvedValue(offline());
 		await RequestQueue.send('backpack_report', 'ill_1', 'youtube');
 		expect(await RequestQueue.pending()).toBe(2);
 
 		const calls: string[] = [];
-		send.mockImplementation(async () => { calls.push('genius'); return ok(); });
+		send.mockImplementation(async () => { calls.push('youtube'); return ok(); });
 		report.mockImplementation(async () => { calls.push('report'); return ok(); });
 		await RequestQueue.drain();
-		expect(calls).toEqual(['genius', 'report']);
+		expect(calls).toEqual(['youtube', 'report']);
 		expect(await RequestQueue.pending()).toBe(0);
 	});
 
@@ -83,13 +83,13 @@ describe('RequestQueue', () => {
 	});
 
 	it('drops action replies once their token expired', async () => {
-		vi.spyOn(Illusi.Ingest, 'genius_not_found').mockResolvedValue(offline());
-		await RequestQueue.send('genius_not_found', genius_action(Date.now() + 1_000));
+		vi.spyOn(Illusi.Ingest, 'youtube_music_not_found').mockResolvedValue(offline());
+		await RequestQueue.send('youtube_music_not_found', youtube_action(Date.now() + 1_000));
 		const [row] = await ex.select().from(request_queue_table);
 		expect(row.expires_at).toBeLessThanOrEqual(Date.now() + 1_000);
 		await ex.update(request_queue_table).set({ expires_at: Date.now() - 1 });
 		await RequestQueue.drain();
-		expect(Illusi.Ingest.genius_not_found).toHaveBeenCalledTimes(1);
+		expect(Illusi.Ingest.youtube_music_not_found).toHaveBeenCalledTimes(1);
 		expect(await RequestQueue.pending()).toBe(0);
 	});
 

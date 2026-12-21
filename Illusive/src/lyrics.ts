@@ -8,15 +8,12 @@ import { fs } from '@native/fs/fs';
 import { SQLfs } from './sql/sql_fs';
 import { Translate } from '@roze/translate';
 import { Illusi } from '@origin/illusi/illusi';
-import { Genius } from '@origin/genius/genius';
-import type { LyricsPreloadedState } from '@origin/genius/types/Lyrics';
 import type { Action, LyricsLine, LyricsResponse, LyricsSyncType, ParsedLyrics, TrackAlignment, TrackVocals, UserLyricsBody } from '@origin/illusi/types';
 import { Prefs } from './prefs';
 import { LyricsAlign } from 'react-native-everything-player/lyrics';
 import { IllusiActions } from './db/sync/illusi_actions';
 import { RequestQueue } from './db/sync/request_queue';
 import { load_native_lyrics_sync } from '@native/lyrics_sync/lyrics_sync';
-import { TrackMatch } from './track_match';
 import { server_service_ids, track_graph } from './db/sync/push';
 import { deterministic_uuid } from './db/v2/keys';
 import { encode_track } from './db/v2/track_codec';
@@ -237,42 +234,6 @@ export namespace Lyrics {
 		return synced === unsynced ? null : synced;
 	}
 
-	async function genius_hit(track: Track) {
-		const artist = track.artists[0]?.name;
-		const title = TrackMatch.clean_title(track.title, TrackMatch.artist_names(track.artists.map(a => a.name)));
-		const queries = [...new Set([`${artist === undefined ? '' : remove_topic(artist)} ${title}`.trim(), title])];
-		let first_error: ResponseError | undefined;
-		for (const query of queries) {
-			const hits = await Genius.search_songs(query, {});
-			if ('error' in hits) {
-				first_error ??= hits;
-				continue;
-			}
-			const hit = TrackMatch.best(hits, h => ({ title: h.result.title, artists: h.result.artist_names }), track);
-			if (hit !== undefined) return hit;
-		}
-		return first_error ?? generror('No lyrics found on Genius', 'INFO', { track: small_track(track) });
-	}
-
-	async function genius_lyrics(track: Track): PromiseResult<{ lyrics: TrackLyrics; preloaded_state: LyricsPreloadedState }> {
-		const hit = await genius_hit(track);
-		if ('error' in hit) return hit;
-		const result = await Genius.get_lyrics(hit.result, {});
-		if ('error' in result) return result;
-		if (typeof result.lyrics === 'object') return result.lyrics;
-		const plain = result.lyrics.trim();
-		if (plain === '') return generror('No lyrics found on Genius', 'INFO', { track: small_track(track) });
-		return { lyrics: { sync_status: 'NONE', plain }, preloaded_state: result.preloaded_state };
-	}
-
-	async function contribute_genius(track: Track, preloaded_state: LyricsPreloadedState) {
-		if (Illusi.get_session() === null) return;
-		const id = await server_track_id(track);
-		if (typeof id !== 'string') return catch_log(id.error);
-		const result = await RequestQueue.send('genius_found', id, preloaded_state);
-		if (result !== null && Illusi.is_error(result)) catch_log(result.error);
-	}
-
 	export function user_lyrics_body(lyrics: TrackLyrics): UserLyricsBody | null {
 		if (lyrics.sync_status === 'NONE') return lyrics.plain.trim() === '' ? null : { format: 'PLAIN', sync_type: 'NONE', raw_content: lyrics.plain };
 		const lrc = to_lrc(lyrics.lyrics);
@@ -304,11 +265,8 @@ export namespace Lyrics {
 
 	export async function get_track_lyrics(track: Track): PromiseResult<TrackLyrics> {
 		const lyrics = await server_track_lyrics(track);
-		if (!('error' in lyrics)) return with_experimental_sync(track, lyrics);
-		const genius = await genius_lyrics(track);
-		if ('error' in genius) return lyrics;
-		contribute_genius(track, genius.preloaded_state).catch(catch_log);
-		return with_experimental_sync(track, genius.lyrics);
+		if ('error' in lyrics) return lyrics;
+		return with_experimental_sync(track, lyrics);
 	}
 
 	export async function server_only_lyrics(track: Track): PromiseResult<TrackLyrics> {
@@ -324,11 +282,12 @@ export namespace Lyrics {
 		if (!lookups) return response.lyrics === null ? generror('No lyrics found', 'INFO', { track: small_track(track) }) : to_track_lyrics(response.lyrics);
 		const pending: Action[] = [];
 		for (const action of response.actions ?? []) {
-			if (response.lyrics !== null || response.instrumental === true || (action.type !== 'CHECK_GENIUS' && action.type !== 'CHECK_YOUTUBE_MUSIC')) {
+			// The server looks Genius up itself now; an older server's CHECK_GENIUS is dropped by IllusiActions.handle
+			if (response.lyrics !== null || response.instrumental === true || action.type !== 'CHECK_YOUTUBE_MUSIC') {
 				pending.push(action);
 				continue;
 			}
-			const answered = action.type === 'CHECK_GENIUS' ? await IllusiActions.check_genius(action) : await IllusiActions.check_youtube_music(action);
+			const answered = await IllusiActions.check_youtube_music(action);
 			if (answered !== null) response = answered;
 		}
 		IllusiActions.handle(pending);

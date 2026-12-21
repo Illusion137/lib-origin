@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Illusi } from '@origin/illusi/illusi';
-import { Genius } from '@origin/genius/genius';
 import type { ParsedLyrics, TrackAlignment, TrackVocals } from '@origin/illusi/types';
 import type { Track } from './types';
 import { Translate } from '@roze/translate';
@@ -8,6 +7,7 @@ import { LetterSync, LyricsAlign } from 'react-native-everything-player/lyrics';
 import { Lyrics } from './lyrics';
 import { Prefs } from './prefs';
 import { RequestQueue } from './db/sync/request_queue';
+import { IllusiActions } from './db/sync/illusi_actions';
 import { fs } from '@native/fs/fs';
 import { SQLfs } from './sql/sql_fs';
 
@@ -18,9 +18,8 @@ vi.mock('@native/fs/fs', () => {
 });
 vi.mock('./sql/sql_fs', () => ({ SQLfs: {} }));
 vi.mock('@roze/translate', () => ({ Translate: { google_translate_html: vi.fn() } }));
-vi.mock('./db/sync/illusi_actions', () => ({ IllusiActions: { handle: vi.fn(), check_genius: vi.fn(), check_youtube_music: vi.fn() } }));
+vi.mock('./db/sync/illusi_actions', () => ({ IllusiActions: { handle: vi.fn(), check_youtube_music: vi.fn() } }));
 vi.mock('./db/sync/request_queue', () => ({ RequestQueue: { send: vi.fn().mockResolvedValue({}) } }));
-vi.mock('@origin/genius/genius', () => ({ Genius: { search_songs: vi.fn(), get_lyrics: vi.fn() } }));
 
 const track = (overrides: Partial<Track> = {}): Track => ({
 	uid: 'local1',
@@ -96,18 +95,33 @@ describe('Lyrics.get_track_lyrics', () => {
 
 	it('needs an Illusi account', async () => {
 		vi.mocked(Illusi.get_session).mockReturnValue(null);
-		vi.mocked(Genius.search_songs).mockResolvedValue([]);
 		const result = await Lyrics.get_track_lyrics(track({ illusi_id: 'ill1' }));
 		expect('error' in result).toBe(true);
 	});
 
-	it('falls back to Genius when the server fails', async () => {
+	it('returns the server\'s error when it fails, without scraping Genius', async () => {
+		const fetch = vi.spyOn(globalThis, 'fetch');
 		vi.spyOn(Illusi.Tracks, 'lyrics').mockResolvedValue({ error: new Error('down'), status: 500 } as never);
-		vi.mocked(Genius.search_songs).mockResolvedValue([{ result: { title: 'Knots', artist_names: 'Some Artist' } }] as never);
-		vi.mocked(Genius.get_lyrics).mockResolvedValue({ lyrics: '\n[Verse 1]\nfirst\n', preloaded_state: { page: 1 } } as never);
-		expect(await Lyrics.get_track_lyrics(track({ illusi_id: 'ill1' }))).toEqual({ sync_status: 'NONE', plain: '[Verse 1]\nfirst' });
-		expect(Genius.search_songs).toHaveBeenCalledWith('Some Artist Knots', {});
-		await vi.waitFor(() => expect(RequestQueue.send).toHaveBeenCalledWith('genius_found', 'ill1', { page: 1 }));
+		const result = await Lyrics.get_track_lyrics(track({ illusi_id: 'ill1' }));
+		expect('error' in result).toBe(true);
+		expect(fetch).not.toHaveBeenCalled();
+		expect(RequestQueue.send).not.toHaveBeenCalled();
+	});
+
+	it('leaves a CHECK_GENIUS to IllusiActions, which drops it, and still answers YouTube Music inline', async () => {
+		const genius = { type: 'CHECK_GENIUS', track_id: 'ill1', query: 'q', token: 't' };
+		const youtube = { type: 'CHECK_YOUTUBE_MUSIC', track_id: 'ill1', query: 'q', token: 't' };
+		vi.spyOn(Illusi.Tracks, 'lyrics').mockResolvedValue({ track_id: 'ill1', lyrics: null, actions: [genius, youtube] } as never);
+		vi.mocked(IllusiActions.check_youtube_music).mockResolvedValue(found('ill1'));
+		expect(await Lyrics.get_track_lyrics(track({ illusi_id: 'ill1' }))).toEqual({ sync_status: 'LINE', lyrics: parsed });
+		expect(IllusiActions.check_youtube_music).toHaveBeenCalledWith(youtube);
+		expect(IllusiActions.handle).toHaveBeenCalledWith([genius]);
+	});
+
+	it('says there are no lyrics when the server and YouTube Music have none', async () => {
+		vi.spyOn(Illusi.Tracks, 'lyrics').mockResolvedValue({ track_id: 'ill1', lyrics: null, actions: [{ type: 'CHECK_GENIUS', track_id: 'ill1', query: 'q', token: 't' }] } as never);
+		const result = await Lyrics.get_track_lyrics(track({ illusi_id: 'ill1' }));
+		expect(result).toMatchObject({ error: expect.any(Error) });
 	});
 });
 
