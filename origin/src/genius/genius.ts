@@ -1,13 +1,20 @@
-import { extract_string_from_pattern, random_between, random_of } from '@common/utils/util';
+import { random_between, random_of } from '@common/utils/util';
 import type { Body, Children, LyricsPreloadedState } from '@origin/genius/types/Lyrics';
-import type { Result, Search } from '@origin/genius/types/Search';
+import type { Hit, Result, Search } from '@origin/genius/types/Search';
+import type { ResponseError } from '@common/types';
 import { generror, generror_catch } from '@common/utils/error_util';
 import rozfetch, { type RoZFetchRequestInit } from '@common/rozfetch';
-import { try_json_eval, try_json_parse } from '@common/utils/parse_util';
+import { try_json_parse } from '@common/utils/parse_util';
 import { CookieJar } from '@common/utils/cookie_util';
 
 export namespace Genius {
-	interface Opts { fetch_opts?: RoZFetchRequestInit }
+	/**
+	 * A transport for genius.com in place of rozfetch: gets the request headers as an ordered list (Chrome's wire
+	 * order, no `cookie`) and owns the cookies itself (sending them, merging every Set-Cookie). Resolves with the
+	 * final response, decoded, after following redirects. `genius_node_transport` (./node_transport, Node only) is one.
+	 */
+	export type GeniusFetch = (url: string, headers: [string, string][]) => Promise<Response>;
+	interface Opts { fetch_opts?: RoZFetchRequestInit; fetch?: GeniusFetch }
 
 	const user_agent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
 	const first_impression = random_between(1723098160164, Date.now());
@@ -106,6 +113,77 @@ export namespace Genius {
 			'upgrade-insecure-requests': '1'
 		};
 	}
+	/**
+	 * The same headers as `api_headers` / `page_headers`, in the order Chromium sends them over HTTP/2 (seen on the
+	 * wire with tls.peet.ws), for a `GeniusFetch`. No cookie: the transport adds its own.
+	 */
+	const API_ORDER = ['sec-ch-ua-platform', 'x-requested-with', 'user-agent', 'accept', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'referer', 'accept-encoding', 'accept-language', 'priority'];
+	const PAGE_ORDER = ['sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform', 'upgrade-insecure-requests', 'user-agent', 'accept', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-user', 'sec-fetch-dest', 'referer', 'accept-encoding', 'accept-language', 'priority'];
+	function ordered(headers: Record<string, string>, order: readonly string[]): [string, string][] {
+		return order.filter(name => headers[name] !== undefined).map(name => [name, headers[name]]);
+	}
+
+	/** The search API URL; spaces as `+`, as genius.com's own search page sends them. */
+	export function search_url(query: string, per_page = 5) {
+		return `https://genius.com/api/search/multi?per_page=${per_page}&q=${encodeURIComponent(query).split('%20').join('+')}`;
+	}
+
+	/** The top hit when it is a song, then the song section. */
+	export function song_hits(search_result: Search): Hit[] {
+		const top_result_hits = search_result.response.sections.find(item => item.type === 'top_hit')?.hits.filter(hit => hit.index === 'song') ?? [];
+		return top_result_hits.concat(search_result.response.sections.find(item => item.type === 'song')?.hits ?? []);
+	}
+
+	const SIMPLE_ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0: '\0' };
+	/** A single-quoted JavaScript string literal's value, decoded without eval; null when it isn't one well-formed literal. */
+	export function decode_js_string(literal: string): string | null {
+		if (literal.length < 2 || !literal.startsWith('\'') || !literal.endsWith('\'')) return null;
+		let out = '';
+		for (let i = 1; i < literal.length - 1; i++) {
+			const ch = literal[i];
+			if (ch === '\'') return null;
+			if (ch !== '\\') {
+				out += ch;
+				continue;
+			}
+			const next = literal[++i];
+			if (next === undefined || i >= literal.length - 1) return null;
+			if (next === 'x' || next === 'u') {
+				const braced = next === 'u' && literal[i + 1] === '{';
+				const end = braced ? literal.indexOf('}', i) : i + 1 + (next === 'x' ? 2 : 4);
+				const hex = braced ? literal.slice(i + 2, end) : literal.slice(i + 1, end);
+				if (!/^[0-9a-f]+$/i.test(hex) || (!braced && hex.length !== (next === 'x' ? 2 : 4))) return null;
+				out += String.fromCodePoint(parseInt(hex, 16));
+				i = braced ? end : end - 1;
+			} else if (next !== '\n') out += SIMPLE_ESCAPES[next] ?? next;
+		}
+		return out;
+	}
+
+	const lyrics_fail_message = 'Failed to fetch lyrics for song';
+	/** A lyrics page's `window.__PRELOADED_STATE__`. Never evaluates page content. */
+	export function extract_preloaded_state(html: string): LyricsPreloadedState | ResponseError {
+		const literal = /window\.__PRELOADED_STATE__ ?= ?JSON\.parse\(('.+?')\);/is.exec(html)?.[1];
+		if (literal === undefined) return generror(lyrics_fail_message, 'CRITICAL', { reason: 'no __PRELOADED_STATE__' });
+		const json = decode_js_string(literal);
+		if (json === null) return generror(lyrics_fail_message, 'CRITICAL', { reason: 'malformed __PRELOADED_STATE__ literal' });
+		const state = try_json_parse<LyricsPreloadedState>(json);
+		if (typeof state !== 'object' || state === null) return generror(lyrics_fail_message, 'CRITICAL', { reason: '__PRELOADED_STATE__ is not an object' });
+		return state;
+	}
+
+	/** A `GeniusFetch` request, with rozfetch's error shape (`... NOT ok | <status>: ...`) for a non-2xx answer. */
+	async function transport_get(fetch: GeniusFetch, url: string, headers: [string, string][]): Promise<Response | ResponseError> {
+		try {
+			const response = await fetch(url, headers);
+			if (response.ok) return response;
+			const mitigated = response.headers.get('cf-mitigated');
+			return generror(`genius transport failed | response NOT ok | ${response.status}: ${response.statusText}${mitigated ? ` (cf-mitigated: ${mitigated})` : ''}`, 'INFO', { url });
+		} catch (e) {
+			return generror_catch(e, 'genius transport failed', 'LOW', { url });
+		}
+	}
+
 	const cookie_jar = CookieJar.fromString(`_genius_ab_test_cohort=57; _ab_tests_identifier=a6c83eb7-958b-409a-b099-6c60682babfc; _genius_ab_test_tonefuse_cohort=22; _genius_ab_test_tonefuse_interstitial_cohort=53; genius_outbrain_rollout_percentage=89; genius_first_impression=${first_impression}; mp_mixpanel__c=3; mp_77967c52dc38186cc1aadebdd19e2a82_mixpanel=${random_mp()}`);
 
 	export async function setup_session() {
@@ -126,8 +204,14 @@ export namespace Genius {
 		return null;
 	}
 
-	export async function search(query: string, opts: Opts & { per_page?: number }) {
-		const search_response = await rozfetch<Search>(`https://genius.com/api/search/multi?per_page=${opts.per_page ?? 5}&q=${encodeURIComponent(query).split('%20').join('+')}`, {
+	async function fetch_search(query: string, opts: Opts & { per_page?: number }): Promise<Search | ResponseError> {
+		const url = search_url(query, opts.per_page);
+		if (opts.fetch) {
+			const response = await transport_get(opts.fetch, url, ordered(api_headers(search_referer(query)), API_ORDER));
+			if ('error' in response) return response;
+			return try_json_parse<Search>(await response.text());
+		}
+		const search_response = await rozfetch<Search>(url, {
 			headers: {
 				...api_headers(search_referer(query)),
 				cookie: cookie_jar.toString()
@@ -137,7 +221,10 @@ export namespace Genius {
 			...opts.fetch_opts
 		});
 		if ('error' in search_response) return search_response;
-		const search_result = await search_response.json();
+		return search_response.json();
+	}
+	export async function search(query: string, opts: Opts & { per_page?: number }) {
+		const search_result = await fetch_search(query, opts);
 		if ('error' in search_result) return search_result;
 		const referer = search_referer(query);
 		for (const section of search_result.response.sections) {
@@ -148,18 +235,17 @@ export namespace Genius {
 	export async function search_songs(query: string, opts: Opts) {
 		const search_result = await search(query, opts);
 		if ('error' in search_result) return search_result;
-
-		const top_result_hits = search_result.response.sections.find(item => item.type === 'top_hit')?.hits;
-		const song_top_result_hits = top_result_hits?.filter(hit => hit.index === 'song');
-
-		const all_songs = song_top_result_hits ?? [];
-		const song_hits = search_result.response.sections.find(item => item.type === 'song')?.hits;
-		return all_songs.concat(song_hits ?? []);
+		return song_hits(search_result);
 	}
-	const lyrics_fail_message = 'Failed to fetch lyrics for song';
 	export const lyrics_no_continue_fail_message = 'Failed to fetch lyrics for song + no continues';
 	export async function get_lyrics_preloaded_state(search_result: Result, opts: Opts) {
 		try {
+			if (opts.fetch) {
+				const referer = lyrics_referers.get(search_result.path) ?? base_page_referer();
+				const response = await transport_get(opts.fetch, `https://genius.com${search_result.path}`, ordered(page_headers(referer), PAGE_ORDER));
+				if ('error' in response) return response;
+				return extract_preloaded_state(await response.text());
+			}
 			const lyric_response = await rozfetch(`https://genius.com${search_result.path}`, {
 				headers: {
 					...page_headers(lyrics_referers.get(search_result.path) ?? base_page_referer()),
@@ -173,14 +259,7 @@ export namespace Genius {
 			if ('error' in lyric_response) return lyric_response;
 			cookie_jar.updateWithFetch(lyric_response);
 			const html: string = await lyric_response.text();
-			const extract_preloaded_state = /window\.__PRELOADED_STATE__ ?= ?JSON.parse\(('.+?')\);/gis;
-			const preloaded_state_string = extract_string_from_pattern(html, extract_preloaded_state, 'MEDIUM');
-			if (typeof preloaded_state_string === 'object') return generror(lyrics_fail_message, 'CRITICAL', { path: search_result.path });
-			const eval_preloaded_state_string = try_json_eval<string>(preloaded_state_string);
-			if (typeof eval_preloaded_state_string === 'object') return eval_preloaded_state_string;
-			const preloaded_state = try_json_parse<LyricsPreloadedState>(eval_preloaded_state_string);
-			if ('error' in preloaded_state) return generror(lyrics_fail_message, 'CRITICAL', { path: search_result.path });
-			return preloaded_state;
+			return extract_preloaded_state(html);
 		} catch (e) {
 			return generror_catch(e, lyrics_no_continue_fail_message, 'MEDIUM', {});
 		}
