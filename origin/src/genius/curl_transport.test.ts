@@ -73,6 +73,12 @@ describe('curl_args', () => {
 		expect(header_args(args).some(h => h.startsWith('cookie'))).toBe(false);
 	});
 
+	test('a proxy only when given', () => {
+		expect(curl_args('https://genius.com/', [], '', opts)).not.toContain('--proxy');
+		const args = curl_args('https://genius.com/', [], '', { ...opts, proxy: 'socks5h://u:p@100.64.0.1:1080' });
+		expect(args[args.indexOf('--proxy') + 1]).toBe('socks5h://u:p@100.64.0.1:1080');
+	});
+
 	test('refuses header injection and non-http URLs', () => {
 		expect(() => curl_args('https://genius.com/', [['referer', 'x\r\nhost: evil']], '', opts)).toThrow(CurlTransportError);
 		expect(() => curl_args('https://genius.com/', [['bad name', 'x']], '', opts)).toThrow(CurlTransportError);

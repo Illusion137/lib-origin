@@ -31,6 +31,8 @@ export interface CurlTransportOptions {
 	max_bytes?: number;
 	/** Send the caller's user-agent / sec-ch-ua* / accept-encoding / accept-language instead of the profile's. */
 	caller_identity_headers?: boolean;
+	/** curl `--proxy`, e.g. `socks5h://user:pass@host:1080`, for when Cloudflare challenges this machine's own IP. */
+	proxy?: string;
 	/** Test seam. */
 	spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 }
@@ -90,7 +92,7 @@ export function parse_curl_trailer(stderr: string): { status: number; headers: R
 }
 
 /** The argv after the binary for one GET; throws on a header that could smuggle another line. */
-export function curl_args(url: string, headers: readonly [string, string][], cookie: string, opts: { target: string; timeout_ms: number; max_bytes: number; caller_identity_headers: boolean }): string[] {
+export function curl_args(url: string, headers: readonly [string, string][], cookie: string, opts: { target: string; timeout_ms: number; max_bytes: number; caller_identity_headers: boolean; proxy?: string }): string[] {
 	const u = new URL(url);
 	if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new CurlTransportError(`not an http(s) URL: ${url}`, 'curl');
 	const args = [
@@ -102,6 +104,7 @@ export function curl_args(url: string, headers: readonly [string, string][], coo
 		'--output', '-',
 		'--write-out', `%{stderr}${MARKER}%{http_code}\n%{header_json}`
 	];
+	if (opts.proxy) args.push('--proxy', opts.proxy);
 	const given = new Set<string>();
 	for (const [raw_name, value] of headers) {
 		const name = raw_name.toLowerCase();
@@ -133,6 +136,7 @@ export function genius_curl_transport(opts: CurlTransportOptions = {}): CurlTran
 	const max_redirects = opts.max_redirects ?? 5;
 	const max_bytes = opts.max_bytes ?? 8 * 1024 * 1024;
 	const caller_identity_headers = opts.caller_identity_headers ?? false;
+	const proxy = opts.proxy || undefined;
 	const spawn = opts.spawn ?? node_spawn;
 	const jar = new TransportCookieJar();
 
@@ -187,7 +191,7 @@ export function genius_curl_transport(opts: CurlTransportOptions = {}): CurlTran
 	}
 
 	async function once(url: string, headers: [string, string][]): Promise<RawResponse> {
-		const args = curl_args(url, headers, jar.header(url), { target, timeout_ms, max_bytes, caller_identity_headers });
+		const args = curl_args(url, headers, jar.header(url), { target, timeout_ms, max_bytes, caller_identity_headers, proxy });
 		const { stdout, stderr } = await run(args, max_bytes);
 		const trailer = parse_curl_trailer(stderr);
 		if (!trailer || trailer.status === 0) throw new CurlTransportError(`unreadable curl-impersonate output${trailer?.errors ? `: ${trailer.errors.split('\n').at(-1)}` : ''}`, 'bad_output');
