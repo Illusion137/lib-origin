@@ -8,11 +8,6 @@ import { try_json_parse } from '@common/utils/parse_util';
 import { CookieJar } from '@common/utils/cookie_util';
 
 export namespace Genius {
-	/**
-	 * A transport for genius.com in place of rozfetch: gets the request headers as an ordered list (Chrome's wire
-	 * order, no `cookie`) and owns the cookies itself (sending them, merging every Set-Cookie). Resolves with the
-	 * final response, decoded, after following redirects. `genius_node_transport` (./node_transport, Node only) is one.
-	 */
 	export type GeniusFetch = (url: string, headers: [string, string][]) => Promise<Response>;
 	interface Opts { fetch_opts?: RoZFetchRequestInit; fetch?: GeniusFetch }
 
@@ -113,29 +108,22 @@ export namespace Genius {
 			'upgrade-insecure-requests': '1'
 		};
 	}
-	/**
-	 * The same headers as `api_headers` / `page_headers`, in the order Chromium sends them over HTTP/2 (seen on the
-	 * wire with tls.peet.ws), for a `GeniusFetch`. No cookie: the transport adds its own.
-	 */
 	const API_ORDER = ['sec-ch-ua-platform', 'x-requested-with', 'user-agent', 'accept', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'referer', 'accept-encoding', 'accept-language', 'priority'];
 	const PAGE_ORDER = ['sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform', 'upgrade-insecure-requests', 'user-agent', 'accept', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-user', 'sec-fetch-dest', 'referer', 'accept-encoding', 'accept-language', 'priority'];
 	function ordered(headers: Record<string, string>, order: readonly string[]): [string, string][] {
 		return order.filter(name => headers[name] !== undefined).map(name => [name, headers[name]]);
 	}
 
-	/** The search API URL; spaces as `+`, as genius.com's own search page sends them. */
 	export function search_url(query: string, per_page = 5) {
 		return `https://genius.com/api/search/multi?per_page=${per_page}&q=${encodeURIComponent(query).split('%20').join('+')}`;
 	}
 
-	/** The top hit when it is a song, then the song section. */
 	export function song_hits(search_result: Search): Hit[] {
 		const top_result_hits = search_result.response.sections.find(item => item.type === 'top_hit')?.hits.filter(hit => hit.index === 'song') ?? [];
 		return top_result_hits.concat(search_result.response.sections.find(item => item.type === 'song')?.hits ?? []);
 	}
 
 	const SIMPLE_ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0: '\0' };
-	/** A single-quoted JavaScript string literal's value, decoded without eval; null when it isn't one well-formed literal. */
 	export function decode_js_string(literal: string): string | null {
 		if (literal.length < 2 || !literal.startsWith('\'') || !literal.endsWith('\'')) return null;
 		let out = '';
@@ -161,7 +149,6 @@ export namespace Genius {
 	}
 
 	const lyrics_fail_message = 'Failed to fetch lyrics for song';
-	/** A lyrics page's `window.__PRELOADED_STATE__`. Never evaluates page content. */
 	export function extract_preloaded_state(html: string): LyricsPreloadedState | ResponseError {
 		const literal = /window\.__PRELOADED_STATE__ ?= ?JSON\.parse\(('.+?')\);/is.exec(html)?.[1];
 		if (literal === undefined) return generror(lyrics_fail_message, 'CRITICAL', { reason: 'no __PRELOADED_STATE__' });
@@ -172,7 +159,6 @@ export namespace Genius {
 		return state;
 	}
 
-	/** A `GeniusFetch` request, with rozfetch's error shape (`... NOT ok | <status>: ...`) for a non-2xx answer. */
 	async function transport_get(fetch: GeniusFetch, url: string, headers: [string, string][]): Promise<Response | ResponseError> {
 		try {
 			const response = await fetch(url, headers);

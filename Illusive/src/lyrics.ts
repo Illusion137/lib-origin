@@ -282,7 +282,6 @@ export namespace Lyrics {
 		if (!lookups) return response.lyrics === null ? generror('No lyrics found', 'INFO', { track: small_track(track) }) : to_track_lyrics(response.lyrics);
 		const pending: Action[] = [];
 		for (const action of response.actions ?? []) {
-			// The server looks Genius up itself now; an older server's CHECK_GENIUS is dropped by IllusiActions.handle
 			if (response.lyrics !== null || response.instrumental === true || action.type !== 'CHECK_YOUTUBE_MUSIC') {
 				pending.push(action);
 				continue;
