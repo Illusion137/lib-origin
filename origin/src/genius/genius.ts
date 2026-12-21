@@ -2,7 +2,6 @@ import { extract_string_from_pattern, random_between, random_of } from '@common/
 import type { Body, Children, LyricsPreloadedState } from '@origin/genius/types/Lyrics';
 import type { Result, Search } from '@origin/genius/types/Search';
 import { generror, generror_catch } from '@common/utils/error_util';
-import { base_get_headers } from '@common/headers_base';
 import rozfetch, { type RoZFetchRequestInit } from '@common/rozfetch';
 import { try_json_eval, try_json_parse } from '@common/utils/parse_util';
 import { CookieJar } from '@common/utils/cookie_util';
@@ -10,6 +9,7 @@ import { CookieJar } from '@common/utils/cookie_util';
 export namespace Genius {
 	interface Opts { fetch_opts?: RoZFetchRequestInit }
 
+	const user_agent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
 	const first_impression = random_between(1723098160164, Date.now());
 	const random_values = {
 		search_engines: [
@@ -17,20 +17,37 @@ export namespace Genius {
 			{ name: 'bing', referrer: 'https://www.bing.com/', domain: 'www.bing.com' },
 			{ name: 'duckduckgo', referrer: 'https://duckduckgo.com/', domain: 'duckduckgo.com' }
 		],
-		tags: ['rap', 'rock', 'pop', 'rb', 'country'],
-		user_agents: [
-			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36',
-			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-			'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36'
+		genius_pages: [
+			'https://genius.com/',
+			'https://genius.com/hot-songs',
+			'https://genius.com/Babytron-lost-in-the-sauce-lyrics'
 		],
+		tags: ['rap', 'rock', 'pop', 'rb', 'country'],
 		assembly_uids: [
 			'd81ac3d8-a309-42b2-939e-a5232ff3e9a9',
 			'3f6c1a52-7b0e-4d8a-9c14-5e2b8a7d6f01',
 			'a2b9e4c7-1d35-4f60-8e72-c0d9b3a15f48'
 		]
 	};
+	const search_engine = random_of(random_values.search_engines);
+	interface Referer { url: string; site: 'cross-site' | 'same-origin' }
+	function base_page_referer(): Referer {
+		const options: Referer[] = [
+			{ url: search_engine.referrer, site: 'cross-site' },
+			{ url: random_of(random_values.genius_pages), site: 'same-origin' }
+		];
+		return random_of(options);
+	}
+	function search_referer(query: string): Referer {
+		return { url: `https://genius.com/search?q=${encodeURIComponent(query)}`, site: 'same-origin' };
+	}
+	const lyrics_referers = new Map<string, Referer>();
+	function remember_lyrics_referer(path: string, referer: Referer) {
+		lyrics_referers.delete(path);
+		lyrics_referers.set(path, referer);
+		if (lyrics_referers.size > 256) lyrics_referers.delete(lyrics_referers.keys().next().value!);
+	}
 	function random_mp(): string {
-		const search_engine = random_of(random_values.search_engines);
 		const mp = {
 			'$search_engine': search_engine.name,
 			'$initial_referrer': search_engine.referrer,
@@ -40,18 +57,61 @@ export namespace Genius {
 			'Logged In': false,
 			'Mobile Site': false,
 			'Tag': random_of(random_values.tags),
-			'user_agent': random_of(random_values.user_agents),
+			'user_agent': user_agent,
 			'assembly_uid': random_of(random_values.assembly_uids)
 		};
 		return encodeURIComponent(JSON.stringify(mp));
 	}
 
+	function base_headers(referer: Referer) {
+		return {
+			'accept-encoding': 'gzip, deflate, br, zstd',
+			'accept-language': 'en-US,en;q=0.9',
+			'cache-control': 'no-cache',
+			'pragma': 'no-cache',
+			'referer': referer.url,
+			'sec-ch-ua': '"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"',
+			'sec-ch-ua-arch': '"x86"',
+			'sec-ch-ua-bitness': '"64"',
+			'sec-ch-ua-full-version': '"158.0.8127.109"',
+			'sec-ch-ua-full-version-list': '"Chromium";v="158.0.8127.109", "Not.A/Brand";v="24.0.0.0", "Google Chrome";v="158.0.8127.109"',
+			'sec-ch-ua-mobile': '?0',
+			'sec-ch-ua-model': '""',
+			'sec-ch-ua-platform': '"Windows"',
+			'sec-ch-ua-platform-version': '"19.0.0"',
+			'sec-fetch-site': referer.site,
+			'user-agent': user_agent
+		};
+	}
+
+	function api_headers(referer: Referer) {
+		return {
+			...base_headers(referer),
+			'accept': 'application/json, text/plain, */*',
+			'priority': 'u=1, i',
+			'sec-fetch-dest': 'empty',
+			'sec-fetch-mode': 'cors',
+			'x-requested-with': 'XMLHttpRequest'
+		};
+	}
+
+	function page_headers(referer: Referer) {
+		return {
+			...base_headers(referer),
+			'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+			'priority': 'u=0, i',
+			'sec-fetch-dest': 'document',
+			'sec-fetch-mode': 'navigate',
+			'sec-fetch-user': '?1',
+			'upgrade-insecure-requests': '1'
+		};
+	}
 	const cookie_jar = CookieJar.fromString(`_genius_ab_test_cohort=57; _ab_tests_identifier=a6c83eb7-958b-409a-b099-6c60682babfc; _genius_ab_test_tonefuse_cohort=22; _genius_ab_test_tonefuse_interstitial_cohort=53; genius_outbrain_rollout_percentage=89; genius_first_impression=${first_impression}; mp_mixpanel__c=3; mp_77967c52dc38186cc1aadebdd19e2a82_mixpanel=${random_mp()}`);
 
 	export async function setup_session() {
 		const response = await rozfetch('https://genius.com', {
 			headers: {
-				...base_get_headers({}),
+				...page_headers(base_page_referer()),
 				cookie: cookie_jar.toString()
 			},
 			body: null,
@@ -69,10 +129,8 @@ export namespace Genius {
 	export async function search(query: string, opts: Opts & { per_page?: number }) {
 		const search_response = await rozfetch<Search>(`https://genius.com/api/search/multi?per_page=${opts.per_page ?? 5}&q=${encodeURIComponent(query).split('%20').join('+')}`, {
 			headers: {
-				...base_get_headers({}),
-				'accept': 'application/json, text/plain, */*',
-				'x-requested-with': 'XMLHttpRequest',
-				'cookie': cookie_jar.toString()
+				...api_headers(search_referer(query)),
+				cookie: cookie_jar.toString()
 			},
 			body: null,
 			method: 'GET',
@@ -80,6 +138,11 @@ export namespace Genius {
 		});
 		if ('error' in search_response) return search_response;
 		const search_result = await search_response.json();
+		if ('error' in search_result) return search_result;
+		const referer = search_referer(query);
+		for (const section of search_result.response.sections) {
+			for (const hit of section.hits) remember_lyrics_referer(hit.result.path, referer);
+		}
 		return search_result;
 	}
 	export async function search_songs(query: string, opts: Opts) {
@@ -99,7 +162,7 @@ export namespace Genius {
 		try {
 			const lyric_response = await rozfetch(`https://genius.com${search_result.path}`, {
 				headers: {
-					...base_get_headers({}),
+					...page_headers(lyrics_referers.get(search_result.path) ?? base_page_referer()),
 					cookie: cookie_jar.toString()
 				},
 				referrerPolicy: 'strict-origin-when-cross-origin',
