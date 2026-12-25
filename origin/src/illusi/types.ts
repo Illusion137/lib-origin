@@ -913,6 +913,11 @@ export interface AnimatedArtwork {
 	/** Background color (hex, no `#`) to show while the video loads */
 	bg_color: string | null;
 }
+/** A track's own animated artwork, uploaded from the dashboard: one MP4 (H.264, no audio) at Illusi.Albums.animated_artwork_url(file_id) */
+export interface TrackAnimatedArtwork extends AnimatedArtworkFile {
+	/** About as long as the track: played in step with it, like a music video, instead of looping */
+	duration_ms: number;
+}
 export interface AlbumRef {
 	id: IllusiId;
 	name: string;
@@ -944,6 +949,8 @@ export interface TrackView extends Track, Redirected {
 	/** The track's newest media, for MediaFiles.url / resolve; null when has_media is false */
 	resource_id: string | null;
 	has_lyrics: boolean;
+	/** The track's own animated artwork, shown instead of the album's; null when it has none */
+	animated_artwork: TrackAnimatedArtwork | null;
 	/** Null when the track isn't in the caller's library */
 	user: UserTrackOverlay | null;
 }

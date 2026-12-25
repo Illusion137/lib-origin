@@ -11,7 +11,7 @@ import { SQLfs } from '@illusive/sql/sql_fs';
 import { SQLBackpack } from '@illusive/sql/sql_backpack';
 import { resolved_artwork } from '@illusive/artwork';
 import {
-	peek_track_animated_artwork, resolve_track_animated_artwork, subscribe_track_animated_artwork,
+	is_synced_animated_artwork, peek_track_animated_artwork, resolve_track_animated_artwork, subscribe_track_animated_artwork,
 	type ResolvedAnimatedArtwork
 } from '@illusive/animated_artwork';
 import { SQLRecentlyPlayed } from '@illusive/sql/sql_recently_played';
@@ -206,8 +206,9 @@ function artwork_of(track: Track): Artwork {
 	return typeof artwork === 'number' ? artwork : artwork.uri;
 }
 
-function ep_animated_artwork(resolved: ResolvedAnimatedArtwork | null | undefined): EPTrack['animatedArtwork'] {
-	if (!resolved) return undefined;
+/** The lock screen loops what it's given on its own clock, so artwork that plays in step with the track stays in the app */
+function ep_animated_artwork(resolved: ResolvedAnimatedArtwork | null | undefined, duration_s: number | undefined): EPTrack['animatedArtwork'] {
+	if (!resolved || is_synced_animated_artwork(resolved, duration_s)) return undefined;
 	const out: { square?: string; tall?: string } = {};
 	if (resolved.square) out.square = resolved.square.uri;
 	if (resolved.tall) out.tall = resolved.tall.uri;
@@ -216,11 +217,11 @@ function ep_animated_artwork(resolved: ResolvedAnimatedArtwork | null | undefine
 
 function update_queue_animated_artwork(track_uid: string, resolved: ResolvedAnimatedArtwork | null | undefined) {
 	try {
-		const animatedArtwork = ep_animated_artwork(resolved);
 		const queue = EverythingPlayer.getQueue();
 		for (const [i, queued] of queue.entries()) {
 			if (queued.id !== track_uid) continue;
-			EverythingPlayer.updateMetadataForTrack(i, { animatedArtwork });
+			const duration = (queued.otherData as Track | undefined)?.duration ?? queued.duration;
+			EverythingPlayer.updateMetadataForTrack(i, { animatedArtwork: ep_animated_artwork(resolved, duration) });
 		}
 	} catch (error) {
 		catch_log(error);
@@ -258,7 +259,7 @@ export function illusive_track_to_track_player_track(track: Track): EPTrack {
 		artist: artist_string(track),
 		album: track.album?.name,
 		artwork: artwork_of(track),
-		animatedArtwork: ep_animated_artwork(cached_animated),
+		animatedArtwork: ep_animated_artwork(cached_animated, track.duration),
 		duration: has_duration(track.duration) ? track.duration : undefined,
 		startTime: track.meta?.begdur,
 		endTime: track.meta?.enddur,

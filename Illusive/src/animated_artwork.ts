@@ -1,4 +1,4 @@
-import type { AnimatedArtwork, AnimatedArtworkFile } from '@origin/illusi/types';
+import type { AnimatedArtwork, AnimatedArtworkFile, TrackAnimatedArtwork } from '@origin/illusi/types';
 import { Illusi } from '@origin/illusi/illusi';
 import { catch_log } from '@common/utils/error_util';
 import { fs, load_native_fs } from '@native/fs/fs';
@@ -20,7 +20,12 @@ export interface ResolvedAnimatedArtworkFile {
 }
 
 export interface ResolvedAnimatedArtwork {
-	album_id: string;
+	/** The album whose cover this is; for a track's own artwork, the track's album when known */
+	album_id: string | null;
+	/** Set when this is the track's own (uploaded) artwork rather than its album's cover */
+	track_id: string | null;
+	/** Length of a track's own artwork (null for album covers); see is_synced_animated_artwork */
+	duration_ms: number | null;
 	square: ResolvedAnimatedArtworkFile | null;
 	tall: ResolvedAnimatedArtworkFile | null;
 	bg_color: string | null;
@@ -31,17 +36,35 @@ interface MetadataCacheEntry {
 	cached_at: number;
 }
 
+interface TrackCacheEntry {
+	own: TrackAnimatedArtwork | null;
+	album_id: string | null;
+	cached_at: number;
+}
+
+interface PersistedIndex {
+	albums: Record<string, MetadataCacheEntry>;
+	tracks: Record<string, TrackCacheEntry>;
+}
+
 const INDEX_FILE = 'index.json';
 const PLAYER_HTML_FILE = 'player.html';
 const FOUND_TTL_MS = 7 * 86_400_000;
 const NONE_TTL_MS = 12 * 3_600_000;
 const MAX_METADATA_ENTRIES = 200;
 const MAX_CACHED_VIDEOS = 40;
+/** A track's own artwork at least this much taller than wide fills the full-screen (3:4) slot; anything else the square one */
+const TALL_RATIO = 1.2;
+const SYNC_TOLERANCE_MS = 2_000;
+const SYNC_TOLERANCE_RATIO = 0.02;
 const SAFE_VIDEO_NAME_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.mp4$/u;
 
 const metadata_cache = new Map<string, MetadataCacheEntry>();
+// By illusi_id: the track's own artwork, and its album (so a track without an album uri still finds the album's cover)
+const track_cache = new Map<string, TrackCacheEntry>();
 const track_album_cache = new Map<string, string | null>();
-const resolved_by_album = new Map<string, ResolvedAnimatedArtwork | null>();
+// By album id, or track_key(illusi_id) for a track's own artwork
+const resolved_by_key = new Map<string, ResolvedAnimatedArtwork | null>();
 const in_flight_meta = new Map<string, Promise<ResolvedAnimatedArtwork | null>>();
 const in_flight_video = new Map<string, Promise<string | null>>();
 const local_files = new Map<string, string>();
@@ -79,13 +102,31 @@ async function ensure_dir(): Promise<boolean> {
 	return true;
 }
 
-function is_fresh(entry: MetadataCacheEntry, now = Date.now()): boolean {
-	const ttl = entry.artwork ? FOUND_TTL_MS : NONE_TTL_MS;
+function is_fresh(entry: MetadataCacheEntry | TrackCacheEntry, now = Date.now()): boolean {
+	const ttl = ('own' in entry ? entry.own : entry.artwork) ? FOUND_TTL_MS : NONE_TTL_MS;
 	return now - entry.cached_at < ttl;
 }
 
-function notify_album(album_id: string, art: ResolvedAnimatedArtwork | null) {
-	const set = listeners.get(album_id);
+function track_key(illusi_id: string): string {
+	return `track:${illusi_id}`;
+}
+
+function key_of(art: ResolvedAnimatedArtwork): string | null {
+	return art.track_id ? track_key(art.track_id) : art.album_id;
+}
+
+/**
+ * Whether a track's own animated artwork is about as long as the track (within 2 s or 2%), so it plays in step with
+ * the track like a music video (seeking and pausing with it) instead of looping. Album covers never are.
+ */
+export function is_synced_animated_artwork(art: Pick<ResolvedAnimatedArtwork, 'track_id' | 'duration_ms'> | null | undefined, track_duration_s: number | undefined): boolean {
+	if (!art?.track_id || art.duration_ms === null || !track_duration_s || track_duration_s <= 0) return false;
+	const track_ms = track_duration_s * 1000;
+	return Math.abs(art.duration_ms - track_ms) <= Math.max(SYNC_TOLERANCE_MS, track_ms * SYNC_TOLERANCE_RATIO);
+}
+
+function notify_key(key: string, art: ResolvedAnimatedArtwork | null) {
+	const set = listeners.get(key);
 	if (!set) return;
 	const out = Prefs.get_pref('animated_artwork') ? art : null;
 	for (const listener of set) {
@@ -97,12 +138,12 @@ function notify_album(album_id: string, art: ResolvedAnimatedArtwork | null) {
 
 Prefs.subscribe_pref_changes((key) => {
 	if (key !== 'animated_artwork') return;
-	for (const [album_id, art] of resolved_by_album) {
-		notify_album(album_id, art);
+	for (const [k, art] of resolved_by_key) {
+		notify_key(k, art);
 	}
 });
 
-export function album_id_of_track(track: Pick<Track, 'uid' | 'album'>): string | null {
+export function album_id_of_track(track: Pick<Track, 'uid' | 'album'> & { illusi_id?: string }): string | null {
 	const uri = track.album?.uri;
 	if (uri) {
 		const [service, id] = split_uri(uri);
@@ -111,7 +152,7 @@ export function album_id_of_track(track: Pick<Track, 'uid' | 'album'>): string |
 			if (album_id) return album_id;
 		}
 	}
-	return track_album_cache.get(track.uid) ?? null;
+	return track_album_cache.get(track.uid) ?? (track.illusi_id ? track_cache.get(track.illusi_id)?.album_id : null) ?? null;
 }
 
 function to_resolved_file(file: AnimatedArtworkFile | null): ResolvedAnimatedArtworkFile | null {
@@ -132,18 +173,45 @@ function build_resolved(album_id: string, raw: AnimatedArtwork | null): Resolved
 	if (!raw || (!raw.square && !raw.tall)) return null;
 	return {
 		album_id,
+		track_id: null,
+		duration_ms: null,
 		square: to_resolved_file(raw.square),
 		tall: to_resolved_file(raw.tall),
 		bg_color: raw.bg_color
 	};
 }
 
+function build_resolved_own(illusi_id: string, entry: TrackCacheEntry): ResolvedAnimatedArtwork | null {
+	const own = entry.own;
+	if (!own) return null;
+	const file = to_resolved_file(own);
+	const tall = own.width !== null && own.height !== null && own.height >= own.width * TALL_RATIO;
+	return { album_id: entry.album_id, track_id: illusi_id, duration_ms: own.duration_ms, square: tall ? null : file, tall: tall ? file : null, bg_color: null };
+}
+
+/** Builds what's cached under `key` again (local files may have landed since) and remembers it. */
+function rebuild(key: string): ResolvedAnimatedArtwork | null {
+	let resolved: ResolvedAnimatedArtwork | null = null;
+	if (key.startsWith('track:')) {
+		const illusi_id = key.slice('track:'.length);
+		const entry = track_cache.get(illusi_id);
+		resolved = entry ? build_resolved_own(illusi_id, entry) : null;
+	} else {
+		resolved = build_resolved(key, metadata_cache.get(key)?.artwork ?? null);
+	}
+	resolved_by_key.set(key, resolved);
+	return resolved;
+}
+
 async function persist_index(): Promise<void> {
 	if (!await ensure_dir()) return;
-	const serialized: Record<string, MetadataCacheEntry> = {};
+	const serialized: PersistedIndex = { albums: {}, tracks: {} };
 	const now = Date.now();
 	for (const [album_id, entry] of metadata_cache) {
-		if (is_fresh(entry, now)) serialized[album_id] = entry;
+		if (is_fresh(entry, now)) serialized.albums[album_id] = entry;
+	}
+	for (const [illusi_id, entry] of track_cache) {
+		if (is_fresh(entry, now)) serialized.tracks[illusi_id] = entry;
 	}
 	await fs().write_file_as_string(SQLfs.animated_artwork_directory(INDEX_FILE), JSON.stringify(serialized), { encoding: 'utf8' });
 }
@@ -171,12 +239,23 @@ async function load_index(): Promise<void> {
 			if (info.exists) {
 				const raw = await fs().read_as_string(index_path, { encoding: 'utf8' });
 				if (typeof raw === 'string') {
-					const parsed = JSON.parse(raw) as Record<string, MetadataCacheEntry>;
+					const parsed = JSON.parse(raw) as Record<string, unknown>;
+					// Older indexes were the album map alone
+					const current = typeof parsed.albums === 'object' && parsed.albums !== null && !('cached_at' in parsed.albums);
+					const index: PersistedIndex = current
+						? { albums: parsed.albums as PersistedIndex['albums'], tracks: (parsed.tracks ?? {}) as PersistedIndex['tracks'] }
+						: { albums: parsed as PersistedIndex['albums'], tracks: {} };
 					const now = Date.now();
-					for (const [album_id, entry] of Object.entries(parsed)) {
+					for (const [album_id, entry] of Object.entries(index.albums)) {
 						if (entry && typeof entry.cached_at === 'number' && is_fresh(entry, now)) {
 							remember(metadata_cache, album_id, entry);
-							resolved_by_album.set(album_id, build_resolved(album_id, entry.artwork));
+							rebuild(album_id);
+						}
+					}
+					for (const [illusi_id, entry] of Object.entries(index.tracks)) {
+						if (entry && typeof entry.cached_at === 'number' && is_fresh(entry, now)) {
+							remember(track_cache, illusi_id, entry);
+							rebuild(track_key(illusi_id));
 						}
 					}
 				}
@@ -268,7 +347,7 @@ async function cache_video_file(file_id: string): Promise<string | null> {
 	}
 }
 
-async function prefetch_files(album_id: string, art: ResolvedAnimatedArtwork): Promise<void> {
+async function prefetch_files(key: string, art: ResolvedAnimatedArtwork): Promise<void> {
 	const files = [art.tall, art.square].filter((f): f is ResolvedAnimatedArtworkFile => f !== null);
 	let changed = false;
 	for (const f of files) {
@@ -276,80 +355,94 @@ async function prefetch_files(album_id: string, art: ResolvedAnimatedArtwork): P
 		const local = await cache_video_file(f.file_id);
 		if (local && f.uri !== local) changed = true;
 	}
-	if (changed) {
-		const raw = metadata_cache.get(album_id)?.artwork ?? null;
-		const updated = build_resolved(album_id, raw);
-		resolved_by_album.set(album_id, updated);
-		notify_album(album_id, updated);
-	}
+	if (changed) notify_key(key, rebuild(key));
 }
 
-export function peek_track_animated_artwork(track: Pick<Track, 'uid' | 'album'>): ResolvedAnimatedArtwork | null | undefined {
+/** What's cached under `key`, with its videos fetched in the background unless `prefetch` is false. */
+function settle(key: string, prefetch: boolean): ResolvedAnimatedArtwork | null {
+	const resolved = rebuild(key);
+	if (resolved && prefetch) prefetch_files(key, resolved).catch(catch_log);
+	return resolved;
+}
+
+export function peek_track_animated_artwork(track: Pick<Track, 'uid' | 'album'> & { illusi_id?: string }): ResolvedAnimatedArtwork | null | undefined {
 	if (!Prefs.get_pref('animated_artwork')) return null;
+	const own = track.illusi_id ? track_cache.get(track.illusi_id) : undefined;
+	if (track.illusi_id && own?.own && is_fresh(own)) {
+		const key = track_key(track.illusi_id);
+		return resolved_by_key.get(key) ?? rebuild(key);
+	}
 	const album_id = album_id_of_track(track);
 	if (!album_id) return undefined;
 	const entry = metadata_cache.get(album_id);
 	if (!entry || !is_fresh(entry)) return undefined;
-	const resolved = resolved_by_album.get(album_id) ?? build_resolved(album_id, entry.artwork);
-	resolved_by_album.set(album_id, resolved);
-	return resolved;
+	return resolved_by_key.get(album_id) ?? rebuild(album_id);
 }
 
+/**
+ * The track's own animated artwork when it has one, else its album's cover. With an illusi_id the track view answers
+ * both (one request per track and TTL); without, or when that fails, the album's.
+ */
 export async function resolve_track_animated_artwork(
 	track: Pick<Track, 'uid' | 'illusi_id' | 'album'>,
 	opts: { prefetch_videos?: boolean } = {}
 ): Promise<ResolvedAnimatedArtwork | null> {
 	if (!Prefs.get_pref('animated_artwork')) return null;
 	await load_index();
+	const prefetch = opts.prefetch_videos !== false;
+	const illusi_id = track.illusi_id ?? null;
 
 	const initial_album = album_id_of_track(track);
-	const dedupe_key = initial_album ?? track.illusi_id ?? track.uid;
-	if (!initial_album && !track.illusi_id) return null;
+	if (!initial_album && !illusi_id) return null;
 
-	const existing_entry = initial_album ? metadata_cache.get(initial_album) : undefined;
-	if (initial_album && existing_entry && is_fresh(existing_entry)) {
-		const current = build_resolved(initial_album, existing_entry.artwork);
-		resolved_by_album.set(initial_album, current);
-		if (current && opts.prefetch_videos !== false) {
-			prefetch_files(initial_album, current).catch(catch_log);
-		}
-		return current;
+	const own_entry = illusi_id ? track_cache.get(illusi_id) : undefined;
+	const album_fresh = (album_id: string | null) => {
+		const entry = album_id ? metadata_cache.get(album_id) : undefined;
+		return entry !== undefined && is_fresh(entry);
+	};
+	if (illusi_id && own_entry && is_fresh(own_entry)) {
+		if (own_entry.own) return settle(track_key(illusi_id), prefetch);
+		const album_id = initial_album ?? own_entry.album_id;
+		if (!album_id) return null;
+		if (album_fresh(album_id)) return settle(album_id, prefetch);
+	} else if (!illusi_id && initial_album && album_fresh(initial_album)) {
+		return settle(initial_album, prefetch);
 	}
 
+	const dedupe_key = illusi_id ? track_key(illusi_id) : initial_album!;
 	const running = in_flight_meta.get(dedupe_key);
 	if (running) return running;
 
 	const task = (async (): Promise<ResolvedAnimatedArtwork | null> => {
 		if (Illusi.get_session() === null || !await can_fetch_over_network()) return null;
-		let album_id = initial_album;
-		let artwork: AnimatedArtwork | null = null;
-		let resolved_ok = false;
-
-		if (album_id) {
-			const res = await Illusi.Albums.get(album_id);
+		const now = Date.now();
+		if (illusi_id) {
+			const res = await Illusi.Tracks.get(illusi_id);
 			if (!('error' in res)) {
-				artwork = res.album.animated_artwork;
-				resolved_ok = true;
-			}
-		} else if (track.illusi_id) {
-			const res = await Illusi.Tracks.get(track.illusi_id);
-			if (!('error' in res)) {
-				album_id = res.album?.id ?? null;
+				const album_id = res.album?.id ?? null;
 				track_album_cache.set(track.uid, album_id);
-				artwork = res.album?.animated_artwork ?? null;
-				resolved_ok = true;
+				remember(track_cache, illusi_id, { own: res.animated_artwork ?? null, album_id, cached_at: now });
+				if (album_id) remember(metadata_cache, album_id, { artwork: res.album?.animated_artwork ?? null, cached_at: now });
+				persist_index().catch(catch_log);
+				const own = rebuild(track_key(illusi_id));
+				const album = album_id ? rebuild(album_id) : null;
+				notify_key(track_key(illusi_id), own);
+				// This track's subscribers still listen under the album's key; they'd flash its cover before their own
+				if (album_id && !own) notify_key(album_id, album);
+				const chosen = own ?? album;
+				if (chosen && prefetch) prefetch_files(key_of(chosen)!, chosen).catch(catch_log);
+				return chosen;
 			}
 		}
-		if (!resolved_ok || !album_id) return null;
-
-		remember(metadata_cache, album_id, { artwork, cached_at: Date.now() });
-		const resolved = build_resolved(album_id, artwork);
-		resolved_by_album.set(album_id, resolved);
+		const album_id = initial_album;
+		if (!album_id) return null;
+		const res = await Illusi.Albums.get(album_id);
+		if ('error' in res) return null;
+		remember(metadata_cache, album_id, { artwork: res.album.animated_artwork, cached_at: now });
 		persist_index().catch(catch_log);
-		notify_album(album_id, resolved);
-		if (resolved && opts.prefetch_videos !== false) {
-			prefetch_files(album_id, resolved).catch(catch_log);
-		}
+		const resolved = rebuild(album_id);
+		notify_key(album_id, resolved);
+		if (resolved && prefetch) prefetch_files(album_id, resolved).catch(catch_log);
 		return resolved;
 	})();
 
@@ -365,26 +458,28 @@ export function subscribe_track_animated_artwork(
 	track: Pick<Track, 'uid' | 'illusi_id' | 'album'>,
 	listener: (art: ResolvedAnimatedArtwork | null) => void
 ): () => void {
-	let active_album_id = album_id_of_track(track);
-	let unsub_album: (() => void) | undefined;
+	// Listens under the album's key until the track turns out to have its own artwork
+	let active_key = album_id_of_track(track);
+	let unsub_key: (() => void) | undefined;
 
-	const attach = (album_id: string) => {
-		if (active_album_id === album_id && unsub_album) return;
-		unsub_album?.();
-		active_album_id = album_id;
-		let set = listeners.get(album_id);
+	const attach = (key: string) => {
+		if (active_key === key && unsub_key) return;
+		unsub_key?.();
+		active_key = key;
+		let set = listeners.get(key);
 		if (!set) {
 			set = new Set();
-			listeners.set(album_id, set);
+			listeners.set(key, set);
 		}
 		set.add(listener);
-		unsub_album = () => {
+		unsub_key = () => {
 			set.delete(listener);
-			if (set.size === 0) listeners.delete(album_id);
+			if (set.size === 0) listeners.delete(key);
 		};
 	};
+	const key_for = (art: ResolvedAnimatedArtwork | null) => (art ? key_of(art) : null) ?? album_id_of_track(track);
 
-	if (active_album_id) attach(active_album_id);
+	if (active_key) attach(active_key);
 
 	let cancelled = false;
 	const cached = peek_track_animated_artwork(track);
@@ -394,8 +489,8 @@ export function subscribe_track_animated_artwork(
 	resolve_track_animated_artwork(track, { prefetch_videos: true })
 		.then((art) => {
 			if (cancelled) return;
-			const id = art?.album_id ?? album_id_of_track(track);
-			if (id) attach(id);
+			const key = key_for(art);
+			if (key) attach(key);
 			listener(art);
 		})
 		.catch(catch_log);
@@ -408,8 +503,8 @@ export function subscribe_track_animated_artwork(
 			resolve_track_animated_artwork(track, { prefetch_videos: true })
 				.then((art) => {
 					if (cancelled) return;
-					const id = art?.album_id ?? album_id_of_track(track);
-					if (id) attach(id);
+					const key = key_for(art);
+					if (key) attach(key);
 					listener(art);
 				})
 				.catch(catch_log);
@@ -418,7 +513,7 @@ export function subscribe_track_animated_artwork(
 
 	return () => {
 		cancelled = true;
-		unsub_album?.();
+		unsub_key?.();
 		unsub_pref();
 	};
 }

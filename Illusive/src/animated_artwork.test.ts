@@ -73,6 +73,7 @@ vi.mock('./wifi_utils', () => ({
 
 import {
 	album_id_of_track,
+	is_synced_animated_artwork,
 	peek_track_animated_artwork,
 	resolve_track_animated_artwork,
 	subscribe_track_animated_artwork
@@ -129,8 +130,9 @@ describe('animated_artwork', () => {
 			album: { id: UUID_1, animated_artwork: raw }
 		} as never);
 
+		const track = make_track({ illusi_id: undefined });
 		const updates: (ReturnType<typeof peek_track_animated_artwork>)[] = [];
-		const unsub = subscribe_track_animated_artwork(make_track(), art => updates.push(art));
+		const unsub = subscribe_track_animated_artwork(track, art => updates.push(art));
 
 		await vi.waitFor(() => {
 			const last = updates.at(-1);
@@ -140,7 +142,7 @@ describe('animated_artwork', () => {
 
 		unsub();
 		expect(albums_get).toHaveBeenCalledWith(UUID_1);
-		const peeked = peek_track_animated_artwork(make_track());
+		const peeked = peek_track_animated_artwork(track);
 		expect(peeked).toMatchObject({
 			album_id: UUID_1,
 			bg_color: '#112233',
@@ -181,7 +183,7 @@ describe('animated_artwork', () => {
 				animated_artwork: { square: { file_id: FILE_SQ, width: 1080, height: 1080 }, tall: null, bg_color: null }
 			}
 		} as never);
-		const t3 = make_track({ uid: 'track-3', album: { name: 'A3', uri: 'illusi:album.33333333-3333-4333-8333-333333333333' } });
+		const t3 = make_track({ uid: 'track-3', illusi_id: undefined, album: { name: 'A3', uri: 'illusi:album.33333333-3333-4333-8333-333333333333' } });
 
 		set_pref('animated_artwork', false);
 		expect(await resolve_track_animated_artwork(t3)).toBeNull();
@@ -197,5 +199,52 @@ describe('animated_artwork', () => {
 		const ok = await resolve_track_animated_artwork(t3, { prefetch_videos: false });
 		expect(ok?.album_id).toBe('33333333-3333-4333-8333-333333333333');
 		expect(albums_get).toHaveBeenCalledTimes(1);
+	});
+
+	it('prefers the track\'s own animated artwork from the track view over its album\'s cover', async () => {
+		const albums_get = vi.spyOn(Illusi.Albums, 'get');
+		const FILE_OWN = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc.mp4';
+		const tracks_get = vi.spyOn(Illusi.Tracks, 'get').mockResolvedValue({
+			id: 'illusi-own',
+			animated_artwork: { file_id: FILE_OWN, width: 1920, height: 1080, duration_ms: 181_000 },
+			album: { id: UUID_2, animated_artwork: { square: { file_id: FILE_SQ, width: 1080, height: 1080 }, tall: null, bg_color: null } }
+		} as never);
+		const track = make_track({ uid: 'track-own', illusi_id: 'illusi-own', album: { name: 'A', uri: `illusi:album.${UUID_2}` } });
+
+		const resolved = await resolve_track_animated_artwork(track, { prefetch_videos: false });
+		expect(tracks_get).toHaveBeenCalledWith('illusi-own');
+		expect(albums_get).not.toHaveBeenCalled();
+		// Landscape: the square slot
+		expect(resolved).toMatchObject({ track_id: 'illusi-own', album_id: UUID_2, duration_ms: 181_000, tall: null, square: { file_id: FILE_OWN } });
+		expect(is_synced_animated_artwork(resolved, track.duration)).toBe(true);
+		expect(peek_track_animated_artwork(track)?.track_id).toBe('illusi-own');
+
+		// Cached: no second request
+		await resolve_track_animated_artwork(track, { prefetch_videos: false });
+		expect(tracks_get).toHaveBeenCalledTimes(1);
+	});
+
+	it('falls back to the album\'s cover when the track has none of its own', async () => {
+		vi.spyOn(Illusi.Tracks, 'get').mockResolvedValue({
+			id: 'illusi-plain',
+			animated_artwork: null,
+			album: { id: '44444444-4444-4444-8444-444444444444', animated_artwork: { square: null, tall: { file_id: FILE_TL, width: 900, height: 1200 }, bg_color: null } }
+		} as never);
+		const track = make_track({ uid: 'track-plain', illusi_id: 'illusi-plain', album: { name: 'A', uri: 'illusi:album.44444444-4444-4444-8444-444444444444' } });
+		const resolved = await resolve_track_animated_artwork(track, { prefetch_videos: false });
+		expect(resolved).toMatchObject({ track_id: null, album_id: '44444444-4444-4444-8444-444444444444', tall: { file_id: FILE_TL } });
+		expect(is_synced_animated_artwork(resolved, track.duration)).toBe(false);
+	});
+
+	it('treats a track\'s own artwork as synced only when about as long as the track', () => {
+		const own = (duration_ms: number) => ({ track_id: 't', duration_ms });
+		expect(is_synced_animated_artwork(own(180_000), 180)).toBe(true);
+		expect(is_synced_animated_artwork(own(183_500), 180)).toBe(true);
+		expect(is_synced_animated_artwork(own(184_000), 180)).toBe(false);
+		expect(is_synced_animated_artwork(own(1_500), 1)).toBe(true);
+		expect(is_synced_animated_artwork(own(8_000), 180)).toBe(false);
+		expect(is_synced_animated_artwork({ track_id: null, duration_ms: null }, 180)).toBe(false);
+		expect(is_synced_animated_artwork(own(180_000), 0)).toBe(false);
+		expect(is_synced_animated_artwork(null, 180)).toBe(false);
 	});
 });
