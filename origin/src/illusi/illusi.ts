@@ -36,6 +36,7 @@ export namespace Illusi {
 
 	let config: Config = { base_url: '' };
 	const REQUEST_TIMEOUT_MS = 30_000;
+	const MEDIA_RESOLVE_TIMEOUT_MS = 10_000;
 	let session: Session | null = null;
 
 	export function configure(opts: Partial<Config>) {
@@ -738,7 +739,10 @@ export namespace Illusi {
 		export async function resolve(resource_id: string): PromiseResult<{ url: string; headers: Record<string, string> }> {
 			const route = 'GET /media/:resource_id';
 			const media_url = url(resource_id);
-			const response = await rozfetch<unknown>(media_url, { ...config.fetch_opts, method: 'GET', headers: { ...config.headers, Range: 'bytes=0-0' }, ignore_fail_request: true, no_emit_error: true });
+			// Short: a bucket that hangs should fail over to another service, not hold up the player
+			const response = await rozfetch<unknown>(media_url, {
+				...config.fetch_opts, method: 'GET', headers: { ...config.headers, Range: 'bytes=0-0' }, abort_ms: config.fetch_opts?.abort_ms ?? MEDIA_RESOLVE_TIMEOUT_MS, ignore_fail_request: true, no_emit_error: true
+			});
 			if ('error' in response) return response;
 			if (!response.ok) return error_from_response(route, response, true);
 			return { url: response.url === '' ? media_url : response.url, headers: {} };
