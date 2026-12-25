@@ -11,12 +11,17 @@ const api = vi.hoisted(() => ({
 	ytm_artist: vi.fn(),
 	sc_user: vi.fn(),
 	ytm_search: vi.fn(),
-	set_service_ids: vi.fn()
+	set_service_ids: vi.fn(),
+	artist_tracks: vi.fn(),
+	artist_albums: vi.fn(),
+	similar: vi.fn()
 }));
 const artists = vi.hoisted(() => ({
 	artists_memo_ready: Promise.resolve(),
 	artists_artwork_memo: {} as Record<string, string | number | undefined>,
-	insert_all_into_sql_artists: vi.fn(async () => undefined)
+	insert_all_into_sql_artists: vi.fn(async () => undefined),
+	insert_sql_artists: vi.fn(async () => undefined),
+	remember_illusi_user_avatar: vi.fn()
 }));
 
 vi.mock('@origin/index', () => ({ YouTubeMusic: { get_artist: api.ytm_artist }, SoundCloud: { user_id_to_artist_id: api.sc_user } }));
@@ -35,7 +40,7 @@ vi.mock('@origin/illusi/illusi', () => ({
 	Illusi: {
 		is_error: (result: unknown) => typeof result === 'object' && result !== null && 'error' in result,
 		Users: { get: api.get, imports: api.imports },
-		Artists: { get: api.artist, set_service_ids: api.set_service_ids },
+		Artists: { get: api.artist, set_service_ids: api.set_service_ids, tracks: api.artist_tracks, albums: api.artist_albums, similar: api.similar },
 		Playlists: { of_user: api.of_user, artwork_url: (id: string) => `https://api/artwork/${id}` },
 		Account: { avatar_url: (id: string) => `https://api/avatars/${id}` }
 	}
@@ -106,6 +111,29 @@ describe('illusi_get_artist for users', () => {
 		const artist = await illusi_get_artist(`user.${USER}`);
 		expect(artist.error).toBeDefined();
 		expect(artist.tracks).toEqual([]);
+	});
+});
+
+describe('illusi_get_artist for catalog artists', () => {
+	const ARTIST = '33333333-3333-4333-8333-333333333333';
+	it('pages past the first 50 tracks, so tracks nobody has played yet are reachable', async () => {
+		api.artist.mockResolvedValue({
+			id: ARTIST, name: 'Brent', description: null, primary_genre_name: null, created_at: T, modified_at: T,
+			service_ids: {}, thumbnails: [], itunes: null, album_count: 0, track_count: 3, in_library: false
+		} satisfies ArtistView);
+		api.artist_albums.mockResolvedValue(page([]));
+		api.similar.mockResolvedValue(page([]));
+		api.artist_tracks.mockImplementation(async (_id: string, query: { cursor?: string }) => (query.cursor === undefined
+			? page([track_view('played')], 'c1')
+			: query.cursor === 'c1' ? page([track_view('new-1')], 'c2') : page([track_view('new-2')])));
+
+		const artist = await illusi_get_artist(ARTIST);
+		expect(api.artist_tracks).toHaveBeenCalledWith(ARTIST, { sort: 'popular', limit: 50 });
+		expect(artist.tracks.map(t => t.illusi_id)).toEqual(['played']);
+		const second = await artist.tracks_continuation!();
+		expect(api.artist_tracks).toHaveBeenLastCalledWith(ARTIST, { cursor: 'c1', limit: 50, sort: 'popular' });
+		expect(second.items.map(t => t.illusi_id)).toEqual(['new-1']);
+		expect((await second.next!()).items.map(t => t.illusi_id)).toEqual(['new-2']);
 	});
 });
 

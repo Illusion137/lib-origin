@@ -427,7 +427,7 @@ async function illusi_get_server_artist(id: string): Promise<MusicServiceArtist>
 	if (!IllusiAccount.is_logged_in()) return default_artist();
 	const [artist, tracks, albums, singles_eps, similar] = await Promise.all([
 		Illusi.Artists.get(id),
-		Illusi.Artists.tracks(id, { sort: 'popular', limit: 50 }),
+		Illusi.Artists.tracks(id, { sort: 'popular', limit: ILLUSI_USER_PAGE_LIMIT }),
 		Illusi.Artists.albums(id, { album_type: 'ALBUM', limit: 50 }),
 		Illusi.Artists.albums(id, { limit: 100 }),
 		Illusi.Artists.similar(id, 20)
@@ -437,12 +437,17 @@ async function illusi_get_server_artist(id: string): Promise<MusicServiceArtist>
 	const other_items = Illusi.is_error(singles_eps) ? [] : singles_eps.items.filter(album => album.album_type !== 'ALBUM');
 	const newest = [...album_items, ...other_items].sort((a, b) => new Date(b.release_date ?? 0).getTime() - new Date(a.release_date ?? 0).getTime())[0];
 	const compact = IllusiViews.artist(artist);
+	// Past the first page: every track of a big artist, so ones nobody has played yet (new uploads) are reachable
+	const map_tracks = (items: TrackView[]) => IllusiViews.prefer_local(items.map(IllusiViews.track), GLOBALS.global_var.sql_tracks);
+	const load_tracks = async (query: PageQuery) => Illusi.Artists.tracks(id, { ...query, sort: 'popular' });
+	const tracks_continuation = Illusi.is_error(tracks) ? undefined : illusi_continuation(load_tracks, map_tracks, tracks.next_cursor);
 	if (typeof compact.profile_artwork_url === 'string') {
 		SQLArtists.insert_sql_artists({ uri: create_uri('illusi', artist.id), name: artist.name, artwork_url: compact.profile_artwork_url }).catch(catch_log);
 	}
 	return {
 		name: artist.name,
-		tracks: Illusi.is_error(tracks) ? [] : IllusiViews.prefer_local(tracks.items.map(IllusiViews.track), GLOBALS.global_var.sql_tracks),
+		tracks: Illusi.is_error(tracks) ? [] : map_tracks(tracks.items),
+		...(tracks_continuation === undefined ? {} : { tracks_continuation }),
 		albums: album_items.map(IllusiViews.album),
 		singles_eps: other_items.map(IllusiViews.album),
 		playlists: [],
