@@ -536,10 +536,25 @@ function has_content(found: MusicServiceArtist | null): found is MusicServiceArt
 	return found !== null && found.error === undefined && (found.tracks.length > 0 || found.albums.length > 0 || found.singles_eps.length > 0);
 }
 
-function merge_service_artist(artist: MusicServiceArtist, full: MusicServiceArtist): MusicServiceArtist {
-	const tracks = full.tracks.length > 0 ? full : artist;
-	const albums = full.albums.length > 0 ? full : artist;
-	const singles_eps = full.singles_eps.length > 0 ? full : artist;
+function filter_continuation<T>(next: Continuation<T> | undefined, keep: (items: T[]) => T[]): Continuation<T> | undefined {
+	if (next === undefined) return undefined;
+	return async () => {
+		const page = await next();
+		const rest = filter_continuation(page.next, keep);
+		return { items: keep(page.items), ...(rest === undefined ? {} : { next: rest }) };
+	};
+}
+
+function merge_releases(catalog: CompactPlaylist[], service: CompactPlaylist[], continuation: Continuation<CompactPlaylist> | undefined) {
+	const ours = new Set(catalog.map(release => comparable(release.title.name)));
+	const theirs = (items: CompactPlaylist[]) => items.filter(release => !ours.has(comparable(release.title.name)));
+	return { items: [...catalog, ...theirs(service)], continuation: filter_continuation(continuation, theirs) };
+}
+
+export function merge_service_artist(artist: MusicServiceArtist, full: MusicServiceArtist): MusicServiceArtist {
+	const tracks = artist.tracks.length > 0 ? artist : full;
+	const albums = merge_releases(artist.albums, full.albums, full.albums_continuation);
+	const singles_eps = merge_releases(artist.singles_eps, full.singles_eps, full.singles_eps_continuation);
 	const playlists = full.playlists.length > 0 ? full : artist;
 	const similar_artists = full.similar_artists.length > 0 ? full : artist;
 	return {
@@ -547,10 +562,10 @@ function merge_service_artist(artist: MusicServiceArtist, full: MusicServiceArti
 		name: full.name || artist.name,
 		tracks: tracks.tracks,
 		tracks_continuation: tracks.tracks_continuation,
-		albums: albums.albums,
-		albums_continuation: albums.albums_continuation,
-		singles_eps: singles_eps.singles_eps,
-		singles_eps_continuation: singles_eps.singles_eps_continuation,
+		albums: albums.items,
+		albums_continuation: albums.continuation,
+		singles_eps: singles_eps.items,
+		singles_eps_continuation: singles_eps.continuation,
 		playlists: playlists.playlists,
 		playlists_continuation: playlists.playlists_continuation,
 		similar_artists: similar_artists.similar_artists,

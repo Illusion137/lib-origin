@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArtistView, Page, PlaylistView, TrackView, UserProfile } from '@origin/illusi/types';
-import { artist_service_uris, illusi_get_artist, load_artist_first_pages, load_illusi_artist_artwork, load_service_artist } from './get_artist';
+import { artist_service_uris, illusi_get_artist, load_artist_first_pages, load_illusi_artist_artwork, load_service_artist, merge_service_artist } from './get_artist';
+import type { IllusiveURI } from './types';
 import { IllusiViews } from './illusi_views';
 
 const api = vi.hoisted(() => ({
@@ -179,6 +180,25 @@ describe('service artists', () => {
 		expect(api.sc_user).toHaveBeenCalledWith(expect.objectContaining({ user_id: '42' }));
 		expect(api.ytm_search).toHaveBeenCalledWith('A');
 		expect(api.set_service_ids).not.toHaveBeenCalled();
+	});
+
+	it('keeps the catalog\'s tracks and adds the service\'s releases the catalog lacks', async () => {
+		const release = (name: string, uri: IllusiveURI) => ({ title: { name, uri }, artist: [], artwork_thumbnails: [], explicit: 'NONE' as const, type: 'ALBUM' as const });
+		const track = (uid: string) => ({ uid, title: uid, artists: [], duration: 1, explicit: 'NONE' as const, album: { name: '', uri: null }, artwork_url: '' });
+		const more_tracks = vi.fn(async () => ({ items: [track('c3')] }));
+		const more_singles = vi.fn(async () => ({ items: [release('Lafou Land (Deluxe)', 'youtubemusic:MPb'), release('Brand New', 'youtubemusic:MPn')] }));
+		const base = { name: 'Brentlafou', playlists: [], similar_artists: [], follow: vi.fn(), unfollow: vi.fn() };
+		const service = { ...base, tracks: [track('y1')], albums: [release('Lafou Land', 'youtubemusic:MPa')], singles_eps: [], singles_eps_continuation: more_singles };
+		const catalog = { ...base, tracks: [track('c1'), track('c2')], tracks_continuation: more_tracks, albums: [release('Lafou Land', 'illusi:al1')], singles_eps: [release('Lafou Land (Deluxe)', 'illusi:al2')] };
+
+		const merged = merge_service_artist(catalog, service);
+		expect(merged.tracks.map(t => t.uid)).toEqual(['c1', 'c2']);
+		expect(merged.tracks_continuation).toBe(more_tracks);
+		expect(merged.albums.map(a => a.title.uri)).toEqual(['illusi:al1']);
+		expect(merged.singles_eps.map(a => a.title.uri)).toEqual(['illusi:al2']);
+		expect((await merged.singles_eps_continuation!()).items.map(a => a.title.uri)).toEqual(['youtubemusic:MPn']);
+
+		expect(merge_service_artist({ ...catalog, tracks: [], tracks_continuation: undefined }, service).tracks.map(t => t.uid)).toEqual(['y1']);
 	});
 });
 
