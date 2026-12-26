@@ -4,6 +4,7 @@ import { CookieJar } from '@common/utils/cookie_util';
 import type { ResponseError } from '@common/types';
 import { is_empty } from '@common/utils/util';
 import { Illusi } from '@origin/illusi/illusi';
+import type { SearchResponse as IllusiSearchResponse, SearchType } from '@origin/illusi/types';
 import { IllusiAccount } from '@illusive/db/sync/illusi_account';
 import { IllusiViews } from '@illusive/illusi_views';
 import { GLOBALS } from '@illusive/globals';
@@ -147,17 +148,40 @@ export async function soundcloud_search_continuation(opts: SoundcloudSearchConti
 	return soundcloud_parse_search({ data: search_response, client_id: opts.client_id });
 }
 
-export async function illusi_search(query: string, opts?: SearchOpts): Promise<MusicSearchResponse> {
-	if (!IllusiAccount.is_logged_in()) return default_search();
-	const result = await Illusi.search(query, { limit: Math.min(opts?.limit ?? 50, 200) });
-	if (Illusi.is_error(result)) return default_search(result);
+/** The next page of each section that has one: the API pages a search one type at a time */
+interface IllusiSearchContinuation { query: string; limit: number; cursors: Partial<Record<SearchType, string>> }
+function illusi_parse_search(query: string, limit: number, result: IllusiSearchResponse): MusicSearchResponse {
+	const cursors: IllusiSearchContinuation['cursors'] = {};
+	const sections = { track: result.tracks, album: result.albums, artist: result.artists, playlist: result.playlists };
+	for (const [type, page] of Object.entries(sections) as [SearchType, { next_cursor: string | null } | undefined][]) {
+		if (page?.next_cursor) cursors[type] = page.next_cursor;
+	}
 	return {
 		tracks: IllusiViews.prefer_local((result.tracks?.items ?? []).map(IllusiViews.track), GLOBALS.global_var.sql_tracks),
 		playlists: (result.playlists?.items ?? []).map(IllusiViews.playlist),
 		albums: (result.albums?.items ?? []).map(IllusiViews.album),
 		artists: (result.artists?.items ?? []).map(IllusiViews.artist),
-		continuation: null
+		continuation: Object.keys(cursors).length === 0 ? null : { query, limit, cursors } satisfies IllusiSearchContinuation
 	};
+}
+export async function illusi_search(query: string, opts?: SearchOpts): Promise<MusicSearchResponse> {
+	if (!IllusiAccount.is_logged_in()) return default_search();
+	const limit = Math.min(opts?.limit ?? 50, 200);
+	const result = await Illusi.search(query, { limit });
+	if (Illusi.is_error(result)) return default_search(result);
+	return illusi_parse_search(query, limit, result);
+}
+export async function illusi_search_continuation(opts: IllusiSearchContinuation): Promise<MusicSearchResponse> {
+	if (!IllusiAccount.is_logged_in()) return default_search();
+	const pages = await Promise.all((Object.entries(opts.cursors) as [SearchType, string][]).map(async ([type, cursor]) => Illusi.search(opts.query, { types: [type], cursor, limit: opts.limit })));
+	const failed = pages.find(page => Illusi.is_error(page));
+	const merged: IllusiSearchResponse = {};
+	for (const page of pages) {
+		if (!Illusi.is_error(page)) Object.assign(merged, page);
+	}
+	// A section whose page failed stops paging; the others carry on
+	if (failed && Object.keys(merged).length === 0) return default_search(failed);
+	return illusi_parse_search(opts.query, opts.limit, merged);
 }
 
 export async function audiomack_search(query: string, opts?: SearchOpts): Promise<MusicSearchResponse> {

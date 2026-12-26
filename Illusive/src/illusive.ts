@@ -12,7 +12,7 @@ import { soundcloud_get_related, youtube_music_get_related } from '@illusive/get
 import { amazon_music_get_user_playlists, apple_music_get_user_playlists, audiomack_get_user_playlists, bandlab_get_user_playlists, deezer_get_user_playlists, illusi_get_user_playlists, pandora_get_user_playlists, soundcloud_get_user_playlists, spotify_get_user_playlists, tidal_get_user_playlists, youtube_get_user_playlists, youtube_music_get_user_playlists } from '@illusive/get_user_playlist';
 import { all_words, artist_string, clean_track_info, is_topic, make_https, music_service_uri_to_music_service, number_epsilon_distance, one_includes_word_not_other, split_uri, str_or_include } from '@illusive/illusive_utils';
 import { Prefs } from '@illusive/prefs';
-import { amazon_music_search, apple_music_search, audiomack_search, deezer_search, illusi_search, pandora_search, soundcloud_search, soundcloud_search_continuation, spotify_search, tidal_search, youtube_music_search, youtube_search } from '@illusive/search';
+import { amazon_music_search, apple_music_search, audiomack_search, deezer_search, illusi_search, illusi_search_continuation, pandora_search, soundcloud_search, soundcloud_search_continuation, spotify_search, tidal_search, youtube_music_search, youtube_search } from '@illusive/search';
 import type { Artwork, CompactArtist, CompactPlaylist, DownloadFromIdResult, IllusiveURI, MusicSearchResponse, MusicServiceType, Track } from '@illusive/types';
 import { continue_once, track_key } from './continuation';
 import { MusicService } from '@illusive/types';
@@ -39,6 +39,7 @@ export namespace Illusive {
 			get_playlist_continuation: illusi_get_playlist_continuation,
 			get_artist: illusi_get_artist,
 			search: illusi_search,
+			search_continuation: illusi_search_continuation,
 			explore: undefined,
 			create_playlist: illusi_create_playlist,
 			delete_playlist: illusi_delete_playlist,
