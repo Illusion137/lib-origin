@@ -148,7 +148,6 @@ export async function soundcloud_search_continuation(opts: SoundcloudSearchConti
 	return soundcloud_parse_search({ data: search_response, client_id: opts.client_id });
 }
 
-/** The next page of each section that has one: the API pages a search one type at a time */
 interface IllusiSearchContinuation { query: string; limit: number; cursors: Partial<Record<SearchType, string>> }
 function illusi_parse_search(query: string, limit: number, result: IllusiSearchResponse): MusicSearchResponse {
 	const cursors: IllusiSearchContinuation['cursors'] = {};

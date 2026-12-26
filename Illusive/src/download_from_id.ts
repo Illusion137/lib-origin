@@ -62,13 +62,11 @@ export async function bandlab_download_from_id(song_id: string): Promise<Downloa
 	};
 }
 
-/** The media server or its bucket is down or overloaded (5xx, timeout, no connection), not missing the file */
 function media_unavailable(error: ResponseError): boolean {
 	const status = (error as { status?: number }).status;
 	return status === undefined || status >= 500;
 }
 
-/** Streams an Illusi track from another service it's known on while Illusi's media can't be reached */
 async function illusi_fallback(ids: ServiceIds, media_error: ResponseError): Promise<DownloadFromIdResult | ResponseError> {
 	const attempts: [string | null | undefined, (id: string) => Promise<DownloadFromIdResult | ResponseError>][] = [
 		[ids.youtube_id, id => youtube_download_from_id(id)],
