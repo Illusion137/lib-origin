@@ -218,6 +218,7 @@ export function track_to_illusive_uri(track: Track): IllusiveURI {
 		album: 'illusi',
 		service_plays: 'illusi',
 		imported_id: 'illusi',
+		imported: 'illusi',
 		illusi_id: 'illusi',
 		youtube_id: 'youtube',
 		soundcloud_id: 'soundcloud',

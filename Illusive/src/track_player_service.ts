@@ -202,7 +202,7 @@ async function resolve_playback(track: Track): PromiseResult<ResolvedPlayback> {
 }
 
 function artwork_of(track: Track): Artwork {
-	const artwork = resolved_artwork(track.playback?.artwork);
+	const artwork = resolved_artwork(track.playback?.artwork ?? Illusive.get_track_artwork(SQLfs.document_directory(''), track));
 	return typeof artwork === 'number' ? artwork : artwork.uri;
 }
 

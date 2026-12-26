@@ -79,6 +79,7 @@ export namespace IllusiViews {
 			explicit: bool_to_explicit(view.explicit ?? itunes_explicit(view.itunes?.explicitness)),
 			album: view.album ? album_named(view.album) : { name: '', uri: null },
 			illusi_id: view.id,
+			...(view.imported ? { imported: true } : {}),
 			artwork_url: (view.artwork_id ? Illusi.Tracks.artwork_url(view.artwork_id) : '') || best_thumbnail_url(view.thumbnails) || view.itunes?.artwork_url || '',
 			meta
 		};

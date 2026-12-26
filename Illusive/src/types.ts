@@ -233,6 +233,7 @@ export interface Track {
 	album?: NamedUUID;
 	service_plays?: number;
 	imported_id?: string;
+	imported?: boolean;
 	illusi_id?: string;
 	youtube_id?: string;
 	soundcloud_id?: number;

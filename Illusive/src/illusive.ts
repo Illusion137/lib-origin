@@ -455,6 +455,8 @@ export namespace Illusive {
 			return imported_thumbnail_index;
 		if (!is_empty(track.artwork_url))
 			return await get_highest_quality_service_thumbnail_uri(track.artwork_url!);
+		if (track.imported === true)
+			return imported_thumbnail_index;
 		if (!is_empty(track.youtube_id))
 			return await get_highest_quality_youtube_thumbnail_uri(track.youtube_id!) ?? illusi_dark_icon_index;
 		return illusi_dark_icon_index;
@@ -471,6 +473,8 @@ export namespace Illusive {
 			return imported_thumbnail_index;
 		if (!is_empty(track.artwork_url))
 			return track.artwork_url!;
+		if (track.imported === true)
+			return imported_thumbnail_index;
 		if (!is_empty(track.youtube_id))
 			return `https://img.youtube.com/vi/${track.youtube_id}/1.jpg`;
 		return illusi_dark_icon_index;
