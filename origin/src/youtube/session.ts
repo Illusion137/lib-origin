@@ -3,6 +3,7 @@ import type { CookieJar } from '@common/utils/cookie_util';
 import type { RoZFetchRequestInit } from '@common/rozfetch';
 import { RCache } from '@origin/youtube/rcache';
 import { fs, load_native_fs } from '@native/fs/fs';
+import { get_native_platform } from '@native/native_mode';
 
 export namespace YouTubeSession {
 	export interface Opts { cookie_jar?: CookieJar; fetch_opts?: RoZFetchRequestInit }
@@ -25,6 +26,14 @@ export namespace YouTubeSession {
 		return `${client_type}|${config.retrieve_player ? 'p' : ''}|${config.user_agent ?? ''}|${cookie ?? ''}`;
 	}
 
+	const native_cookie_fetch: typeof fetch = async (input, init) => {
+		const headers = new Headers(init?.headers);
+		const cookie = headers.get('Cookie');
+		headers.delete('Cookie');
+		if (cookie !== null) headers.set('Cookies', cookie);
+		return await fetch(input, { ...init, headers });
+	};
+
 	async function create_session(opts: Opts, client_type: ClientType, config: Config): Promise<Innertube> {
 		Log.setLevel(Log.Level.NONE);
 		await load_native_fs();
@@ -34,7 +43,8 @@ export namespace YouTubeSession {
 			cache: new RCache(true, await fs().temp_directory(), config.user_agent === undefined ? '' : `${config.user_agent}|`),
 			cookie,
 			retrieve_player: config.retrieve_player ?? false,
-			user_agent: config.user_agent
+			user_agent: config.user_agent,
+			...(get_native_platform() === 'NODE' ? {} : { fetch: native_cookie_fetch })
 		});
 	}
 
