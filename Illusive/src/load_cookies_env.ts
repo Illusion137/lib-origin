@@ -2,19 +2,24 @@ import { CookieJar } from '@common/utils/cookie_util';
 import { Prefs } from '@illusive/prefs';
 import * as fs from 'fs';
 
+const ENV_COOKIE_PREFS = {
+	YOUTUBE_COOKIE_JAR: 'youtube_cookie_jar',
+	YOUTUBE_MUSIC_COOKIE_JAR: 'youtube_music_cookie_jar',
+	SPOTIFY_COOKIE_JAR: 'spotify_cookie_jar',
+	SOUNDCLOUD_COOKIE_JAR: 'soundcloud_cookie_jar',
+	AMAZON_MUSIC_COOKIE_JAR: 'amazon_music_cookie_jar',
+	APPLE_MUSIC_COOKIE_JAR: 'apple_music_cookie_jar',
+	BANDLAB_COOKIE_JAR: 'bandlab_cookie_jar'
+} as const;
+
 export default function load_cookies_env() {
 	const env = fs.readFileSync('.env').toString();
-	const lines = env.split('\n');
-	const pairs: any[] = [];
-	for (const line of lines) {
+	for (const line of env.split('\n')) {
 		const split_index = line.indexOf('=');
-		pairs.push([line.slice(0, split_index), line.slice(split_index + 2, line.length - 2).replace(/\\/g, '')]);
+		if (split_index === -1) continue;
+		const key = line.slice(0, split_index).trim();
+		if (!(key in ENV_COOKIE_PREFS)) continue;
+		const value = line.slice(split_index + 1).trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '');
+		Prefs.prefs[ENV_COOKIE_PREFS[key as keyof typeof ENV_COOKIE_PREFS]].current_value = CookieJar.fromString(value);
 	}
-	Prefs.prefs.youtube_cookie_jar.current_value = CookieJar.fromString(pairs[2 + 0][1]);
-	Prefs.prefs.youtube_music_cookie_jar.current_value = CookieJar.fromString(pairs[2 + 1][1]);
-	Prefs.prefs.spotify_cookie_jar.current_value = CookieJar.fromString(pairs[2 + 2][1]);
-	Prefs.prefs.soundcloud_cookie_jar.current_value = CookieJar.fromString(pairs[2 + 3][1]);
-	Prefs.prefs.amazon_music_cookie_jar.current_value = CookieJar.fromString(pairs[2 + 4][1]);
-	Prefs.prefs.apple_music_cookie_jar.current_value = CookieJar.fromString(pairs[2 + 5][1]);
-	Prefs.prefs.bandlab_cookie_jar.current_value = CookieJar.fromString(pairs[2 + 5 + 4][1]);
 }
