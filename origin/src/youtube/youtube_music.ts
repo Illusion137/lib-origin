@@ -6,9 +6,9 @@ import type { PromiseResult } from '@common/types';
 import { is_empty, urlid } from '@common/utils/util';
 import { generror, generror_catch } from '@common/utils/error_util';
 import { reinterpret_cast } from '@common/cast';
-import { YTNodes } from 'youtubei.js';
+import { YTMusic, YTNodes } from 'youtubei.js';
 import type Innertube from 'youtubei.js';
-import type { YTMusic, Helpers, Misc, IBrowseResponse } from 'youtubei.js';
+import type { Helpers, Misc, IBrowseResponse } from 'youtubei.js';
 
 type YTNode = Helpers.YTNode;
 interface MusicHeaderLike {
@@ -334,17 +334,24 @@ export namespace YouTubeMusic {
 		} catch { return []; }
 	}
 
+	type LibraryFeed = YTMusic.Library | YTMusic.LibraryContinuation;
+	function parse_library_playlists(feed: LibraryFeed): YTMAlbum[] {
+		const shelves = Array.isArray(feed.contents) ? feed.contents : feed.contents === undefined ? [] : [feed.contents];
+		const playlists: YTMAlbum[] = [];
+		for (const shelf of shelves) {
+			for (const item of shelf.contents ?? []) {
+				if (item.is(YTNodes.MusicResponsiveListItem)) playlists.push(Parser.parse_ytm_album(item.as(YTNodes.MusicResponsiveListItem)));
+				else if (item.is(YTNodes.MusicTwoRowItem)) playlists.push(Parser.parse_ytm_two_row_album(item.as(YTNodes.MusicTwoRowItem)));
+			}
+		}
+		return playlists.filter(playlist => playlist.browse_id !== undefined);
+	}
+
 	export async function get_library(opts: Opts): PromiseResult<Page<YTMAlbum[]>> {
 		try {
-			const library = await (await YouTubeSession.get(opts)).music.getLibrary();
-			const playlists: YTMAlbum[] = [];
-			for (const section of library.contents ?? []) {
-				for (const item of section.contents) {
-					if (item.is(YTNodes.MusicResponsiveListItem)) playlists.push(Parser.parse_ytm_album(item.as(YTNodes.MusicResponsiveListItem)));
-					else if (item.is(YTNodes.MusicTwoRowItem)) playlists.push(Parser.parse_ytm_two_row_album(item.as(YTNodes.MusicTwoRowItem)));
-				}
-			}
-			return { data: playlists, continuation: null };
+			const session = await YouTubeSession.get(opts);
+			const response = await session.actions.execute('/browse', { browseId: 'FEmusic_liked_playlists', client: 'YTMUSIC' });
+			return make_page<LibraryFeed, YTMAlbum[]>(new YTMusic.Library(response, session.actions), parse_library_playlists);
 		} catch (error) { return generror_catch(error, 'Failed to fetch YouTube Music library', 'MEDIUM'); }
 	}
 

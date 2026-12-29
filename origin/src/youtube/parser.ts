@@ -167,6 +167,16 @@ function lockup_track(node: YTNodes.LockupView, owner?: YTNamed): YTTrack {
 		thumbnails: lockup_thumbnails(node)
 	};
 }
+function shorts_lockup_track(node: YTNodes.ShortsLockupView, owner?: YTNamed): YTTrack | undefined {
+	const video_id = (node.on_tap_endpoint?.payload as { videoId?: string } | undefined)?.videoId;
+	if (video_id === undefined) return undefined;
+	return {
+		video_id,
+		title: text_of(node.overlay_metadata?.primary_text),
+		artists: owner !== undefined ? [owner] : [],
+		thumbnails: thumbs(node.thumbnail)
+	};
+}
 function lockup_playlist(node: YTNodes.LockupView, owner?: YTNamed): YTCompactPlaylist {
 	return {
 		playlist_id: node.content_id,
@@ -217,6 +227,7 @@ function track_node(node: YTNode, owner?: YTNamed): YTTrack | undefined {
 	if (node.is(YTNodes.PlaylistVideo)) return parse_playlist_video(node.as(YTNodes.PlaylistVideo));
 	if (node.is(YTNodes.PlaylistPanelVideo)) return parse_playlist_panel_video(node.as(YTNodes.PlaylistPanelVideo));
 	if (node.is(YTNodes.LockupView) && !is_playlist_content(node.as(YTNodes.LockupView))) return lockup_track(node.as(YTNodes.LockupView), owner);
+	if (node.is(YTNodes.ShortsLockupView)) return shorts_lockup_track(node.as(YTNodes.ShortsLockupView), owner);
 	return undefined;
 }
 function playlist_node(node: YTNode, owner?: YTNamed): YTCompactPlaylist | undefined {
